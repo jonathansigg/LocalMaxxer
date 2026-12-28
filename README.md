@@ -483,7 +483,7 @@ Other programs on your computer can use your LocalMaxxer models through an OpenA
 
 Open **Settings > Model & memory** and switch on **Allow local API**. It is off by default. Once on, it starts with the app and stops when you quit or switch it off. It uses the same models folder and **Maximum speed** setting as the chat.
 
-If another program already uses the port, the app picks a free one, keeps it for later starts and shows it in the settings row. The port is stored as `localApiPort` in `settings.json` in the [settings folder](#where-does-localmaxxer-store-models-and-chats); to choose your own, change it there while the app is closed. Use the address shown in the settings row in place of the `8787` in the examples below. If you set `LMX_API_PORT`, the app uses only that port and shows an error when it is taken.
+If another program already uses the port, the app picks a free one, keeps it for later starts and shows it in the settings row. After a port change, click **Add to opencode** again if you use it. The port is stored as `localApiPort` in `settings.json` in the [settings folder](#where-does-localmaxxer-store-models-and-chats); to choose your own, change it there while the app is closed. Use the address shown in the settings row in place of the `8787` in the examples below. If you set `LMX_API_PORT`, the app uses only that port and shows an error when it is taken.
 
 The API runs as its own process with its own copy of the model, so using it while chatting in the app can need twice the graphics memory and RAM.
 
@@ -523,7 +523,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 ### opencode
 
-While the API is running, click **Add to opencode** next to the switch. It adds LocalMaxxer and your downloaded models to your global opencode config, `~/.config/opencode/opencode.json` or `opencode.jsonc` (on Windows too; `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME` are honored if the app sees them). Your other settings and comments stay, and the old file is saved next to it with `.lmx-backup` in its name. Restart opencode, then pick the model with `/models`. If the port changes later, click the button again.
+While the API is running, click **Add to opencode** next to the switch. It adds LocalMaxxer and your downloaded models to your global opencode config, `~/.config/opencode/opencode.json` or `opencode.jsonc` (on Windows too; `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME` are honored if the app sees them). If no model is downloaded yet, or the list cannot be read from the API, nothing is written. Your other settings and comments stay, and the old file is saved next to it with `.lmx-backup` in its name. Restart opencode, then pick the model with `/models`. If the port changes later, click the button again.
 
 To do it by hand, add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.json`, then pick the model with `/models`:
 

@@ -7,7 +7,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { AgentBrowser, SearchEngine } from './agentBrowser';
 import { ApiServer } from './apiServer';
-import { addToOpencode } from './opencode';
+import { addToOpencode, apiModels } from './opencode';
 import { DocResult, readDoc, writeDoc } from './docs';
 import { Downloads, VariantSpec } from './downloads';
 import { GgufProbe, headerFile, hubSearch, probeGguf, quantVariants, repoListing } from './hub';
@@ -475,17 +475,6 @@ const engineEnv = (): Record<string, string> => ({ LMX_MODELS: modelsDir(), ...(
 const apiServer = new ApiServer();
 const apiInfo = () => ({ enabled: settings.localApi === true, ...apiServer.status });
 
-/** The ids of the downloaded models, as the running api lists them. */
-async function apiModels(url: string): Promise<string[]> {
-  try {
-    const r = await fetch(`${url}/models`, { signal: AbortSignal.timeout(10_000) });
-    const list = (await r.json()) as { data: { id: string; downloaded: boolean }[] };
-    return list.data.filter((m) => m.downloaded).map((m) => m.id);
-  } catch {
-    return [];
-  }
-}
-
 const apiLog = (): string => path.join(app.getPath('userData'), 'api.log');
 
 function restartApi(): void {
@@ -845,9 +834,14 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
 
     ipcMain.handle('lmx:addToOpencode', async (e) => {
       if (!fromOurUI(e.senderFrame?.url)) return null;
-      const models = await apiModels(apiServer.status.url);
-      if (apiServer.status.state !== 'on') return { ok: false, changed: false, files: [], backups: [], message: 'Nothing was added to opencode. The local API is not running.' };
-      return addToOpencode(apiServer.status.url, models);
+      const url = apiServer.status.url;
+      const running = () => apiServer.status.state === 'on' && apiServer.status.url === url;
+      const no = (why: string) => ({ ok: false, changed: false, files: [], backups: [], message: `Nothing was added to opencode. ${why}` });
+      if (!running()) return no('The local API is not running.');
+      const models = await apiModels(url).catch(() => null);
+      if (!running()) return no('The local API stopped or restarted meanwhile. Try again.');
+      if (!models) return no('The local API did not list its models. Try again.');
+      return addToOpencode(url, models);
     });
 
     ipcMain.handle('lmx:chooseWorkspace', async (e) => {

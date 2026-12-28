@@ -78,12 +78,12 @@ export class ApiServer extends EventEmitter {
     const port = free ? wanted : await otherPort();
     if (run !== this.run) return;
     if (port === null) return this.set('error', 'No free port was found.');
+    const expected = asPort(saved) ?? DEFAULT_PORT;
     let note: string | null = null;
-    if (fixed === null && port !== DEFAULT_PORT) {
-      const busy = !(await isFree(DEFAULT_PORT)) ? DEFAULT_PORT : free ? null : wanted;
-      if (run !== this.run) return;
-      note = busy === null ? `The API runs on port ${port}, saved in the app settings.` : `Port ${busy} is in use by another program, so the API runs on port ${port}.`;
-    }
+    if (port !== expected) {
+      const why = fixed !== null ? `The API runs on port ${port}, set by LMX_API_PORT.` : `Port ${expected} is in use by another program, so the API runs on port ${port}.`;
+      note = `${why} If you added it to opencode, click "Add to opencode" again.`;
+    } else if (fixed === null && port !== DEFAULT_PORT) note = `The API runs on port ${port}, saved in the app settings.`;
     this.status = { ...this.status, url: urlOf(port), note };
     if (fixed === null && port !== saved) this.emit('port', port);
     const child = spawn(exe, ['api', '--port', String(port), '--parent-pid', String(process.pid)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env: { ...process.env, ...env } });

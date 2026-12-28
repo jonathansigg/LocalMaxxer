@@ -23,7 +23,6 @@ const MODELS: Record<string, { name: string; context: number }> = {
   // The api may give DeepSeek as little as this, see "Limits" in the README.
   'deepseek-v4.1-flash': { name: 'DeepSeek V4.1 Flash', context: 16384 },
 };
-const DEFAULT_MODEL = 'qwen4-35b-a3b';
 
 type Obj = Record<string, unknown>;
 
@@ -38,6 +37,13 @@ interface Config {
 /** A problem whose text the user gets to read. */
 class Refused extends Error {}
 
+/** A failed write that left some files changed. */
+class Partial extends Error {
+  constructor(message: string, readonly files: string[], readonly backups: string[]) {
+    super(message);
+  }
+}
+
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -45,8 +51,21 @@ export function opencodeDir(env: NodeJS.ProcessEnv = process.env, home: string =
   return env.OPENCODE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'opencode');
 }
 
+/** The ids of the downloaded models, as the running api lists them. Throws if it cannot tell. */
+export async function apiModels(baseURL: string): Promise<string[]> {
+  const r = await fetch(`${baseURL}/models`, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const list = (await r.json()) as { data: { id: string; downloaded: boolean }[] };
+  return list.data.filter((m) => m.downloaded).map((m) => m.id);
+}
+
+const limit = (id: string): Obj => ({ context: MODELS[id].context, output: 8192 });
+const media = (): Obj => ({ input: ['text'], output: ['text'] });
+/** A model in OpenCode 2's `providers` form. */
+const model2 = (id: string): Obj => ({ name: MODELS[id].name, capabilities: { tools: true, ...media() }, limit: limit(id) });
+
 function entry(baseURL: string, ids: string[]): Obj {
-  const models = ids.map((id) => [id, { name: MODELS[id].name, tool_call: true, modalities: { input: ['text'], output: ['text'] }, limit: { context: MODELS[id].context, output: 8192 } }]);
+  const models = ids.map((id) => [id, { name: MODELS[id].name, tool_call: true, modalities: media(), limit: limit(id) }]);
   return { npm: '@ai-sdk/openai-compatible', name: 'LocalMaxxer', options: { baseURL }, models: Object.fromEntries(models) };
 }
 
@@ -104,6 +123,7 @@ function check(file: string, text: string): JsonNode {
   need(['provider', ID, 'options']);
   need(['provider', ID, 'models']);
   need(['providers', ID, 'settings']);
+  need(['providers', ID, 'models']);
   return root;
 }
 
@@ -139,8 +159,14 @@ function edit(text: string, baseURL: string, ids: string[]): string {
   const v2 = at(root, ['providers', ID]);
   // OpenCode 2's own `providers` form wins over `provider`, so an old port there must go.
   if (v2 && (!v1 || at(v2, ['settings', 'baseURL']))) text = put(text, ['providers', ID, 'settings', 'baseURL'], baseURL);
-  // A `providers` entry with its own models is complete. A second one would only confuse.
-  if (!v1 && v2 && member(v2, 'models')) return text;
+  // A `providers` entry with its own models gets the missing ones in that form, not a second entry.
+  if (!v1 && v2 && member(v2, 'models')) {
+    for (const id of ids) {
+      const models = at(parseJsonc(text), ['providers', ID, 'models'])!;
+      if (!member(models, id)) text = addProperty(text, models, id, model2(id));
+    }
+    return text;
+  }
   text = fill(text, [], { provider: { [ID]: entry(baseURL, ids) } });
   return put(text, ['provider', ID, 'options', 'baseURL'], baseURL);
 }
@@ -157,25 +183,87 @@ function backup(config: Config): string {
   }
 }
 
-/** Returns the backup's path, or null for a new file. */
-function write(config: Config, text: string): string | null {
-  const tmp = `${config.target}.lmx-tmp-${process.pid}`;
+function remove(file: string): void {
   try {
-    fs.mkdirSync(path.dirname(config.target), { recursive: true });
-    const saved = config.text === null ? null : backup(config);
-    fs.rmSync(tmp, { force: true });
-    // Closed to others until it has the old file's permissions: it can hold api keys.
-    fs.writeFileSync(tmp, text, { flag: 'wx', mode: config.mode === null ? 0o666 : 0o600 });
-    if (config.mode !== null) fs.chmodSync(tmp, config.mode);
-    fs.renameSync(tmp, config.target);
-    return saved;
-  } catch (e) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-    }
-    throw new Refused(`${config.file} could not be written: ${why(e)}`);
+    fs.rmSync(file, { force: true });
+  } catch {
   }
+}
+
+const tmpOf = (config: Config): string => `${config.target}.lmx-tmp-${process.pid}`;
+
+/** Writes the new text beside the file, ready to be renamed over it. */
+function stage(config: Config, text: string): void {
+  const tmp = tmpOf(config);
+  fs.mkdirSync(path.dirname(config.target), { recursive: true });
+  fs.rmSync(tmp, { force: true });
+  // Closed to others until it has the old file's permissions: it can hold api keys.
+  fs.writeFileSync(tmp, text, { flag: 'wx', mode: config.mode === null ? 0o666 : 0o600 });
+  if (config.mode !== null) fs.chmodSync(tmp, config.mode);
+}
+
+/**
+ * Writes all files or none, and returns the backups' paths. Everything that can fail is
+ * done before the first file is replaced. A failure leaves no temporary file or backup.
+ */
+function write(changes: [Config, string][]): string[] {
+  const saved = new Map<Config, string>();
+  const done: Config[] = [];
+  let current = changes[0][0];
+  try {
+    for (const [c, text] of changes) stage((current = c), text);
+    for (const [c] of changes) if ((current = c).text !== null) saved.set(c, backup(c));
+    for (const [c] of changes) {
+      fs.renameSync(tmpOf((current = c)), c.target);
+      done.push(c);
+    }
+    return [...saved.values()];
+  } catch (e) {
+    const stuck = done.filter((c) => {
+      try {
+        if (c.text === null) fs.rmSync(c.target);
+        else {
+          stage(c, c.text);
+          fs.renameSync(tmpOf(c), c.target);
+        }
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    for (const [c] of changes) remove(tmpOf(c));
+    for (const [c, file] of saved) if (!stuck.includes(c)) remove(file);
+    const failed = `${current.file} could not be written: ${why(e)}`;
+    if (!stuck.length) throw new Refused(failed);
+    const kept = stuck.flatMap((c) => saved.get(c) ?? []);
+    const old = kept.length ? ` The old version is saved as ${kept.join(' and ')}.` : '';
+    throw new Partial(`Only part of the change was made. ${stuck.map((c) => c.file).join(' and ')} was changed and could not be put back, but ${failed}.${old}`, stuck.map((c) => c.file), kept);
+  }
+}
+
+function blank(c: Config): boolean {
+  try {
+    return isBlank(c.text ?? '');
+  } catch (e) {
+    throw new Refused(`${c.file} is not valid JSON: ${why(e)}.`);
+  }
+}
+
+/** A warning if opencode's own provider lists would hide the entry. `configs` is in order of priority. */
+function hidden(configs: [string, string][]): string {
+  const setting = (key: string): [string, unknown[]] | null => {
+    for (const [file, text] of configs) {
+      const v = (parseJsonc(text).value as Obj)[key];
+      if (v !== undefined) return Array.isArray(v) ? [file, v] : null;
+    }
+    return null;
+  };
+  const only = setting('enabled_providers');
+  const off = setting('disabled_providers');
+  const hints: string[] = [];
+  if (only && !only[1].includes(ID)) hints.push(` opencode will not show it until you add "${ID}" to "enabled_providers" in ${only[0]}.`);
+  if (off && off[1].includes(ID)) hints.push(` opencode will not show it until you remove "${ID}" from "disabled_providers" in ${off[0]}.`);
+  return hints.join('');
 }
 
 /**
@@ -184,21 +272,21 @@ function write(config: Config, text: string): string | null {
  */
 export function addToOpencode(baseURL: string, downloaded: string[], dir: string = opencodeDir()): OpencodeResult {
   try {
-    const known = downloaded.filter((id) => Object.hasOwn(MODELS, id));
-    const ids = known.length ? known : [DEFAULT_MODEL];
+    const ids = downloaded.filter((id) => Object.hasOwn(MODELS, id));
+    if (!ids.length) throw new Refused('No model is downloaded yet. Download one in LocalMaxxer first, then try again.');
     // opencode merges both, and the .jsonc wins.
     const jsonc = read(path.join(dir, 'opencode.jsonc'));
     const json = read(path.join(dir, 'opencode.json'));
-    const found = [jsonc, json].filter((c) => c.text !== null && !isBlank(c.text));
+    const found = [jsonc, json].filter((c) => c.text !== null && !blank(c));
     const roots = new Map(found.map((c) => [c, check(c.file, c.text!)]));
     const defines = (c: Config): boolean => !!roots.get(c) && !!(at(roots.get(c)!, ['provider', ID]) || at(roots.get(c)!, ['providers', ID]));
     const main = [jsonc, json].find(defines) ?? (jsonc.text !== null ? jsonc : json);
 
     const old = main.text ?? '';
     let next: string;
-    if (isBlank(old)) {
+    if (blank(main)) {
       const fresh = JSON.stringify({ $schema: 'https://opencode.ai/config.json' }, null, 2);
-      const lead = old && !old.endsWith('\n') ? `${old}\n` : old;
+      const lead = old && !/[\r\n]$/.test(old) ? `${old}\n` : old;
       next = `${lead}${edit(fresh, baseURL, ids)}\n`;
     } else next = edit(old, baseURL, ids);
     const changes: [Config, string][] = next === old ? [] : [[main, next]];
@@ -212,13 +300,20 @@ export function addToOpencode(baseURL: string, downloaded: string[], dir: string
       if (fixed !== other.text) changes.push([other, fixed]);
     }
 
-    if (!changes.length) return { ok: true, changed: false, files: [main.file], backups: [], message: `${main.file} already has LocalMaxxer at ${baseURL}, nothing changed. If opencode does not show it, restart opencode and pick the model with /models.` };
     for (const [c, text] of changes) check(c.file, text);
-    const saved = changes.map(([c, text]) => write(c, text)).filter((f): f is string => f !== null);
+    const after = [jsonc, json].flatMap((c): [string, string][] => {
+      const text = changes.find(([x]) => x === c)?.[1] ?? (c === main ? next : c.text);
+      return text === null || isBlank(text) ? [] : [[c.file, text]];
+    });
+    const hint = hidden(after);
+
+    if (!changes.length) return { ok: true, changed: false, files: [main.file], backups: [], message: `${main.file} already has LocalMaxxer at ${baseURL}, nothing changed. If opencode does not show it, restart opencode and pick the model with /models.${hint}` };
+    const saved = write(changes);
     const kept = saved.length ? ` The old version is saved as ${saved.map((f) => path.basename(f)).join(' and ')}.` : '';
     const files = changes.map(([c]) => c.file);
-    return { ok: true, changed: true, files, backups: saved, message: `Added LocalMaxxer (${baseURL}) to ${files.join(' and ')}.${kept} Restart opencode, then pick the model with /models.` };
+    return { ok: true, changed: true, files, backups: saved, message: `Added LocalMaxxer (${baseURL}) to ${files.join(' and ')}.${kept} Restart opencode, then pick the model with /models.${hint}` };
   } catch (e) {
+    if (e instanceof Partial) return { ok: false, changed: true, files: e.files, backups: e.backups, message: e.message };
     return { ok: false, changed: false, files: [], backups: [], message: e instanceof Refused ? `Nothing was added to opencode. ${e.message}` : `Could not add LocalMaxxer to opencode: ${why(e)}` };
   }
 }

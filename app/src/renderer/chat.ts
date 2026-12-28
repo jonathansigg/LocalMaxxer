@@ -232,6 +232,7 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void): 
     maxSpeed = p?.maxSpeed !== false;
   });
   let localApi: LocalApi | null = null;
+  let addingToOpencode = false;
   void window.lmx.localApi().then((a) => {
     localApi ??= a;
   });
@@ -1722,11 +1723,19 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void): 
       : `Lets other programs on this ${PC} use your models through an OpenAI-compatible address. ${twice}`;
     // The `local_api` events redraw the row. The reply to this call can be older than them.
     const set = (enabled: boolean) => void window.lmx.localApi({ enabled });
-    const toOpencode = () => void window.lmx.addToOpencode().then((r) => {
-      if (r) notify(r.message, { kind: r.ok ? 'ok' : 'error', ms: 15_000 });
-    });
+    const toOpencode = () => {
+      if (addingToOpencode) return;
+      addingToOpencode = true;
+      renderModels();
+      void window.lmx.addToOpencode().then((r) => {
+        if (r) notify(r.message, { kind: r.ok ? 'ok' : 'error', ms: 15_000 });
+      }).finally(() => {
+        addingToOpencode = false;
+        if (view === 'models') renderModels();
+      });
+    };
     return setRow('Allow local API', sub, h('div', { class: 'row-acts' },
-      state === 'on' ? h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: toOpencode }, 'Add to opencode') : null,
+      state === 'on' ? h('button', { class: 'btn btn-sm btn-ghost', type: 'button', disabled: addingToOpencode, onclick: toOpencode }, 'Add to opencode') : null,
       state === 'error' && localApi?.enabled ? h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => set(false) }, 'Turn off') : null,
       h('button', { class: `switch ${on ? 'on' : ''}`, role: 'switch', 'aria-checked': String(on), type: 'button', onclick: () => set(!on) }, h('span', { class: 'knob' })),
     ));

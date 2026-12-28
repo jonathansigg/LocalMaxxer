@@ -34,7 +34,7 @@ function skip(text: string, i: number): number {
 }
 
 function fail(text: string, at: number, why: string): never {
-  throw new SyntaxError(`${why} (line ${text.slice(0, at).split('\n').length})`);
+  throw new SyntaxError(`${why} (line ${text.slice(0, at).split(/\r\n|\r|\n/).length})`);
 }
 
 function token(text: string, i: number): JsonNode {
@@ -105,8 +105,10 @@ function format(value: unknown, indent: string | null, unit: string, eol: string
   return inner === null ? `{ ${parts.join(', ')} }` : `{${eol}${inner}${parts.join(`,${eol}${inner}`)}${eol}${indent}}`;
 }
 
-const lineIndent = (text: string, at: number): string => /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', at - 1) + 1, at))?.[0] ?? '';
-const startsLine = (text: string, at: number): boolean => /(^|\n)\uFEFF?[ \t]*$/.test(text.slice(0, at));
+// A lone CR ends a line too. Missing that would put new text inside a `//` comment.
+const BREAK = /[\r\n]/;
+const lineIndent = (text: string, at: number): string => /^[ \t]*/.exec(text.slice(Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf('\r', at - 1)) + 1, at))?.[0] ?? '';
+const startsLine = (text: string, at: number): boolean => /(^|[\r\n])\uFEFF?[ \t]*$/.test(text.slice(0, at));
 
 export function replaceValue(text: string, target: JsonNode, value: unknown): string {
   return text.slice(0, target.start) + JSON.stringify(value) + text.slice(target.end);
@@ -114,20 +116,20 @@ export function replaceValue(text: string, target: JsonNode, value: unknown): st
 
 /** Adds a property at the end of an object, in the style of what is already there. */
 export function addProperty(text: string, obj: JsonNode, key: string, value: unknown): string {
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const unit = /\n(\t| +)(?=")/.exec(text)?.[1] ?? '  ';
+  const eol = /\r\n|\r|\n/.exec(text)?.[0] ?? '\n';
+  const unit = /[\r\n](\t| +)(?=")/.exec(text)?.[1] ?? '  ';
   const props = obj.props ?? [];
   const last = props[props.length - 1];
   const close = obj.end - 1;
   let tail = close;
   while (' \t\r\n'.includes(text[tail - 1])) tail -= 1;
-  const oneLine = !!last && !text.slice(obj.start, obj.end).includes('\n');
+  const oneLine = !!last && !BREAK.test(text.slice(obj.start, obj.end));
   const outer = lineIndent(text, obj.start);
   const indent = last && startsLine(text, last.keyStart) ? lineIndent(text, last.keyStart) : outer + unit;
   const entry = `${JSON.stringify(key)}: ${format(value, oneLine ? null : indent, unit, eol, key)}`;
   const added = (oneLine ? ' ' : eol + indent) + entry + (last && last.comma >= 0 ? ',' : '');
   let space = text.slice(tail, close);
-  if (!oneLine && !space.includes('\n')) space = eol + outer;
+  if (!oneLine && !BREAK.test(space)) space = eol + outer;
   let head = text.slice(0, tail);
   if (last && last.comma < 0) head = head.slice(0, last.node.end) + ',' + head.slice(last.node.end);
   return head + added + space + text.slice(close);
