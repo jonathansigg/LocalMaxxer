@@ -1486,6 +1486,7 @@ fn deep_turn(engine: &Engine, deep: &Mutex<Deep>, id: &str, ids: &[u32], params:
                     let (keep, len) = out.spots.iter().rev().find(|s| s.1 <= at).copied()?;
                     (keep >= given).then(|| (keep, format!("{}<{}", &out.raw[len..at], tokenizer::DSML), "call".to_string()))
                 });
+                let hole = hole.filter(|_| out.call.is_none() || params.client_tools.is_none());
                 let hole = loose.or(outline).or(shut).or(reopen).or(hole).or(chain).or(onward).or(retread).or_else(|| balk.as_ref().filter(|b| !b.1.is_empty()).map(|b| (b.0, b.1.clone(), "balk".to_string())));
                 let balk = balk.filter(|b| b.1.is_empty() && renamed.len() < RENAMES).map(|b| (b.0, 0.0));
                 let shard = Some(()).filter(|_| params.form.is_some() && !out.thinking && !aside && out.call.is_none() && !w.building() && renamed.len() < RENAMES).and_then(|_| {
@@ -3967,7 +3968,7 @@ fn strict_calls(s: &str) -> Option<Vec<tokenizer::ToolCall>> {
                 break;
             }
             let (key, r) = body.strip_prefix("<parameter=")?.split_once('>')?;
-            let (at, after) = r.match_indices("</parameter>").map(|m| (m.0, &r[m.0 + m.1.len()..])).find(|m| ["<parameter=", "</function>"].iter().any(|t| m.1.trim_start().starts_with(t)))?;
+            let (at, after) = r.match_indices("</parameter>").map(|m| (m.0, &r[m.0 + m.1.len()..])).find(|m| (!r.starts_with(['\r', '\n']) || r[..m.0].ends_with('\n')) && ["<parameter=", "</function>"].iter().any(|t| m.1.trim_start().starts_with(t)))?;
             let v = &r[..at];
             let v = v.strip_prefix("\r\n").or_else(|| v.strip_prefix('\n')).unwrap_or(v);
             let v = v.strip_suffix("\r\n").or_else(|| v.strip_suffix('\n')).unwrap_or(v);
@@ -4374,7 +4375,7 @@ pub mod client_tests {
         format!("<｜DSML｜ calls>\n{body}</｜DSML｜ calls>")
     }
 
-    const NASTY: [&str; 12] = ["", "\n", "\n  x\r\ny\n\n", "it's \"here\", and more", "a\\nb \\d+ \\\\ \\", "s.push_str(\"</parameter>\\n\");\nlet b = 2;", "x </function> y", "</parameter> </parameter>", "[('True', None)], b=1)]", "const D: &str = \"｜DSML｜\";\n", "x </｜DSML｜ invoke> y", "ünï 😀 </｜DSML｜ parameter> z"];
+    const NASTY: [&str; 14] = ["", "f(\"</parameter><parameter=x>\");\nb", "f(\"</parameter></function>\");\nb", "\n", "\n  x\r\ny\n\n", "it's \"here\", and more", "a\\nb \\d+ \\\\ \\", "s.push_str(\"</parameter>\\n\");\nlet b = 2;", "x </function> y", "</parameter> </parameter>", "[('True', None)], b=1)]", "const D: &str = \"｜DSML｜\";\n", "x </｜DSML｜ invoke> y", "ünï 😀 </｜DSML｜ parameter> z"];
 
     #[test]
     fn client_values_survive_unchanged() {
