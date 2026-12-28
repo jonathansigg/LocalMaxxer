@@ -1715,7 +1715,7 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void): 
   function localApiRow(): HTMLElement {
     const state = localApi?.state ?? 'off';
     const on = state === 'starting' || state === 'on';
-    const twice = 'It loads its own copy of a model, so using it while chatting here can need twice the graphics memory and RAM.';
+    const twice = 'It loads its own copy of a model, so using it while chatting here can need twice the graphics memory and RAM. That copy is unloaded after 15 minutes without requests.';
     const sub = state === 'error' ? `Not running. ${localApi?.error ?? 'It could not start.'} Click the switch to try again.`
       : state === 'starting' ? `Starting… ${twice}`
       : state === 'on' ? `Running at ${localApi?.url}, for programs on this ${PC} only, without a password. ${twice}`

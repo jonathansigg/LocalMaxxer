@@ -477,7 +477,7 @@ One button checks GitHub for a new version, and one more installs it. There are 
 
 Other programs on your computer can use your LocalMaxxer models through an OpenAI-style HTTP API.
 
-**Base URL:** `http://127.0.0.1:8787/v1`. It listens on localhost only, so other computers can't reach it. No API key is needed.
+**Base URL:** `http://127.0.0.1:8787/v1`. It listens on localhost only, so other computers can't reach it. No API key is needed. Requests from web pages are refused.
 
 ### Turn It On
 
@@ -497,8 +497,11 @@ On Mac the engine is at `/Applications/LocalMaxxer.app/Contents/Resources/engine
 | Option | Environment variable | Default | What it does |
 |---|---|---|---|
 | `--port` | `LMX_API_PORT` | `8787` | Port to listen on. The app's switch honors the variable too. |
-| `--model <id>` | `LMX_API_MODEL` | `qwen4-35b-a3b` | Model for requests that don't name one |
-| `--context N` | | `32768` | Context length in tokens |
+| `--model <id>` | `LMX_API_MODEL` | none | Model for requests that don't name one. It must be downloaded, or the API does not start. |
+| `--context N` | | `32768` | Context length in tokens, from 2048 to 1048576 |
+| `--idle-mins N` | `LMX_API_IDLE_MINS` | `15` | Unload the model after this many minutes without requests. `0` keeps it loaded. |
+
+The app's switch also picks up these environment variables if the app is started with them. Without `--model`, a request that names no model uses the one already loaded, and gets an error if none is.
 
 ### Model IDs
 
@@ -514,7 +517,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Say hello."}]}'
 ```
 
-Add `"stream": true` to get the answer as it is written.
+`Content-Type: application/json` is required. Add `"stream": true` to get the answer as it is written, and `"stream_options": {"include_usage": true}` to get token counts at the end of the stream.
 
 ### opencode
 
@@ -545,12 +548,12 @@ This is the `provider` format, which OpenCode 2 [still reads](https://opencode.a
 
 ### Limits
 
-- One request at a time. A second one that arrives meanwhile gets HTTP 503.
-- The first request loads the model, so it takes longer. The model then stays in memory until you switch the API off or quit.
-- With the app's switch the context is 32,768 tokens. A longer conversation fails. Use `--context` from a terminal for more.
-- Text only. Images are ignored, and the model's thinking is not returned.
-- Of the sampling settings, `temperature`, `top_p` and `max_tokens` are used. `stop` is ignored.
-- There is no password. Any program on your computer can use it, and a web page open in your browser may be able to as well. Switch it off when you don't need it.
+- One answer at a time. Another request waits for up to 60 seconds, then gets HTTP 503.
+- The first request loads the model, so it takes longer. The model is unloaded after 15 minutes without requests and loads again with the next one. The app's **Turn the model off when idle** setting applies to the chat only.
+- With the app's switch the context is 32,768 tokens. A longer conversation gets HTTP 400 (`context_length_exceeded`). Use `--context` from a terminal for more.
+- Text only. A request with an image is rejected, and thinking is turned off.
+- Of the sampling settings, `temperature`, `top_p` and `max_tokens` (or `max_completion_tokens`) are used. `stop` is ignored. `n` above 1 and response formats other than text are rejected.
+- There is no password, so any program on your computer can use it. A request with an `Origin` header, which web pages send, gets HTTP 403, and so does one addressed to any host other than `127.0.0.1` or `localhost`.
 - It keeps answering while the app is locked with your PIN. It has no access to your chats.
 
 ## FAQ
