@@ -1962,7 +1962,7 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void): 
       sec('models', 'layers', 'Models',
         ...tiers(),
         localModels.section(),
-        uncensoredBuilds(ctx.hw),
+        uncensoredBuilds(ctx.plan.models.find((x) => x.id === 'qwen4-35b-a3b'), ctx.hw, (m, vid) => rowActions(m, vid, true)),
       ),
       sec('voice', 'mic', 'Voice',
         h('div', { class: 'card set-card' },
