@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('lmx', {
   localApi: (patch?: unknown): Promise<unknown> => ipcRenderer.invoke('lmx:localApi', patch ?? null),
   prefsOpen: (mine: unknown): Promise<unknown> => ipcRenderer.invoke('lmx:prefsOpen', mine),
   prefSet: (key: string, value: unknown): Promise<boolean> => ipcRenderer.invoke('lmx:prefSet', key, value),
+  addToOpencode: (): Promise<unknown> => ipcRenderer.invoke('lmx:addToOpencode'),
   showAgentBrowser: (): Promise<boolean> => ipcRenderer.invoke('lmx:showAgentBrowser'),
   keepAwake: (on: boolean): Promise<boolean> => ipcRenderer.invoke('lmx:keepAwake', on),
   hubSearch: (q: string): Promise<unknown> => ipcRenderer.invoke('lmx:hubSearch', q),

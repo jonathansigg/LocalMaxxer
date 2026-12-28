@@ -11,6 +11,7 @@ import { DocResult, readDoc, writeDoc } from './docs';
 import { VariantSpec } from './downloads';
 import { GgufProbe, headerFile, hubSearch, probeGguf, quantVariants, repoListing } from './hub';
 import { EngineProcess } from './engine';
+import { addToOpencode, apiModels } from './opencode';
 import { PcOverlay } from './pcOverlay';
 import { Settings, cleanPrefs, defaultModelsDir, enginePath, specOf } from './settings';
 import { Skills } from './skills';
@@ -872,6 +873,18 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
       if (Object.entries(ok).every(([k, v]) => settings.prefs()[k] === v)) return true;
       settings.patch({ prefs: ok });
       return true;
+    });
+
+    ipcMain.handle('lmx:addToOpencode', async (e) => {
+      if (!fromOurUI(e.senderFrame?.url)) return null;
+      const url = apiServer.status.url;
+      const running = () => apiServer.status.state === 'on' && apiServer.status.url === url;
+      const no = (why: string) => ({ ok: false, changed: false, files: [], backups: [], message: `Nothing was added to opencode. ${why}` });
+      if (!running()) return no('The local API is not running.');
+      const models = await apiModels(url).catch(() => null);
+      if (!running()) return no('The local API stopped or restarted meanwhile. Try again.');
+      if (!models) return no('The local API did not list its models. Try again.');
+      return addToOpencode(url, models);
     });
 
     ipcMain.handle('lmx:chooseWorkspace', async (e) => {
