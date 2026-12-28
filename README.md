@@ -536,7 +536,7 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
       "models": {
         "qwen4-35b-a3b": {
           "name": "Qwen 4 35B-A3B",
-          "tool_call": false,
+          "tool_call": true,
           "modalities": { "input": ["text"], "output": ["text"] },
           "limit": { "context": 32768, "output": 8192 }
         }
@@ -546,7 +546,7 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
 }
 ```
 
-**opencode can chat with the model, but it cannot read or edit files.** The API currently ignores tool calls: tools sent with a request are dropped.
+opencode reads and edits your files with its own tools. Qwen 4 is the better choice for that: LFM2.5 may answer with an error when a tool argument contains an apostrophe.
 
 This is the `provider` format, which OpenCode 2 [still reads](https://opencode.ai/docs/migrate-v1/).
 
@@ -555,7 +555,7 @@ This is the `provider` format, which OpenCode 2 [still reads](https://opencode.a
 - One answer at a time. Another request waits for up to 60 seconds, then gets HTTP 503.
 - The first request loads the model, so it takes longer. The model is unloaded after 15 minutes without requests and loads again with the next one. The app's **Turn the model off when idle** setting applies to the chat only.
 - With the app's switch the context is 32,768 tokens. A longer conversation gets HTTP 400 (`context_length_exceeded`). Use `--context` from a terminal for more. DeepSeek V4.1 Flash can get a smaller context than asked for, down to 16,384 tokens, depending on your graphics memory.
-- Tool calls are currently ignored. Tools in a request are dropped, so the model only answers in text.
+- Tool calls go back to your program, which runs them. The engine runs nothing itself. `tool_choice` can turn them off with `"none"`, but it cannot force a call.
 - If you have several versions of a model downloaded, the API picks one to suit your hardware, not the version you chose in the chat.
 - Text only. A request with an image is rejected, and thinking is turned off.
 - Of the sampling settings, `temperature`, `top_p` and `max_tokens` (or `max_completion_tokens`) are used. `stop` is ignored. DeepSeek and LFM also ignore `temperature` and `top_p`. `n` above 1 and response formats other than text are rejected.
