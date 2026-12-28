@@ -1,0 +1,84 @@
+import type { ApiStatus } from './apiServer';
+import type { DlState } from './downloads';
+import type { LocalModel } from './localModels';
+
+export interface SettingInfo {
+  key: string;
+  type: 'boolean' | 'number' | 'string' | 'path' | 'choice';
+  choices?: (string | number)[];
+  value: unknown;
+  default: unknown;
+  help: string;
+}
+
+export interface ModelRow {
+  model: string;
+  variant: string | null;
+  label: string;
+  note: string;
+  kind: 'chat' | 'image' | 'voice' | 'part' | 'imported';
+  status: DlState['status'] | 'missing-file';
+  done: number;
+  total: number;
+  error: string | null;
+  active: boolean;
+  path: string | null;
+}
+
+export interface ApiState extends ApiStatus {
+  port: number;
+  owner: 'app' | 'lmx' | null;
+  model: string | null;
+}
+
+export interface StatusInfo {
+  version: string;
+  app: boolean;
+  modelsDir: string;
+  userData: string;
+  model: string | null;
+  variant: string | null;
+  api: ApiState;
+  downloads: DlState[];
+}
+
+export interface LaunchOptions {
+  port?: number;
+  model?: string;
+  context?: number;
+  idleMins?: number;
+}
+
+/** Everything `lmx` can ask for. The running app and the CLI on its own answer the same requests. */
+export interface Ops {
+  status: { args: Record<string, never>; result: StatusInfo };
+  'settings.list': { args: Record<string, never>; result: SettingInfo[] };
+  'settings.set': { args: { key: string; value: unknown }; result: SettingInfo };
+  'settings.reset': { args: { key: string }; result: SettingInfo };
+  'models.list': { args: Record<string, never>; result: ModelRow[] };
+  'models.use': { args: { model: string; variant?: string }; result: ModelRow };
+  'models.remove': { args: { model: string; variant?: string }; result: null };
+  'models.rename': { args: { model: string; name: string }; result: null };
+  'models.import': { args: { path: string; name?: string }; result: LocalModel };
+  'download.start': { args: { model: string; variant: string }; result: DlState };
+  'download.pause': { args: { model: string; variant: string }; result: null };
+  'api.start': { args: LaunchOptions; result: ApiState };
+  'api.stop': { args: Record<string, never>; result: ApiState };
+}
+
+export type OpName = keyof Ops;
+
+export interface Progress {
+  text: string;
+  done?: number;
+  total?: number;
+}
+
+export interface ControlLink {
+  /** True when the running app answers, false when this process does the work itself. */
+  app: boolean;
+  run<K extends OpName>(op: K, args: Ops[K]['args'], onProgress?: (p: Progress) => void, signal?: AbortSignal): Promise<Ops[K]['result']>;
+  /** Reads the state of a download without changing its files, so it is safe next to a running app. */
+  watch(model: string, variant: string): Promise<DlState>;
+  close(): Promise<void>;
+}
