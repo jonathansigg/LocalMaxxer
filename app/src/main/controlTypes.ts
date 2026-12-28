@@ -6,6 +6,8 @@ export interface SettingInfo {
   key: string;
   type: 'boolean' | 'number' | 'string' | 'path' | 'choice';
   choices?: (string | number)[];
+  min?: number;
+  max?: number;
   value: unknown;
   default: unknown;
   help: string;
@@ -39,6 +41,7 @@ export interface StatusInfo {
   model: string | null;
   variant: string | null;
   api: ApiState;
+  /** Downloads that run, are paused or failed. */
   downloads: DlState[];
 }
 
@@ -61,6 +64,8 @@ export interface Ops {
   'models.rename': { args: { model: string; name: string }; result: null };
   'models.import': { args: { path: string; name?: string }; result: LocalModel };
   'download.start': { args: { model: string; variant: string }; result: DlState };
+  /** Reads the state of a download without changing its files. */
+  'download.state': { args: { model: string; variant: string }; result: DlState };
   'download.pause': { args: { model: string; variant: string }; result: null };
   'api.start': { args: LaunchOptions; result: ApiState };
   'api.stop': { args: Record<string, never>; result: ApiState };

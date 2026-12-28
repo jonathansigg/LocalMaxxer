@@ -473,6 +473,51 @@ Give LocalMaxxer a prompt and a schedule, and it does the work on time. A job ca
 
 One button checks GitHub for a new version, and one more installs it. There are no pop-ups, no background downloads, and no forced restarts.
 
+## Terminal (lmx)
+
+`lmx` does from a terminal what the app does for models, settings and the local API. It works while the app is running, and without it.
+
+The Windows and Linux installers add it. Open a new terminal after installing. On a Mac, [the terminal install](#terminal-install) adds it too and says where. If you used the `.dmg`, run this once and open a new terminal:
+
+```sh
+mkdir -p ~/.local/bin && ln -s /Applications/LocalMaxxer.app/Contents/Resources/bin/lmx ~/.local/bin/lmx && echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+| Command | What it does |
+|---|---|
+| `lmx launch` | Asks for a model, context size and port, downloads the model if needed and starts the [local API](#local-openai-compatible-api) |
+| `lmx launch --model M --context 64k --port 9000` | The same without questions. `--idle MIN`, `--yes` (also download), `--no-tui` and `--plan` (only show what would happen) work too |
+| `lmx launch --status`, `lmx launch --stop` | Show or stop the local API |
+| `lmx connect` | List the programs it can set up |
+| `lmx connect opencode` | Add LocalMaxxer to opencode. It shows what it will use and asks before it writes. `--write` writes without asking, `--check` sends the running API one test request |
+| `lmx models` | List the models and versions. `*` marks the one in use |
+| `lmx models use M [V]` | Choose the chat model |
+| `lmx models download M [V]` | Download. Ctrl+C pauses, `--background` returns at once |
+| `lmx models pause M [V]`, `lmx models remove M [V]` | Pause or delete. `remove` asks first, `--yes` skips the question |
+| `lmx models import PATH`, `lmx models rename ID NAME` | Add a model file of your own, or rename it |
+| `lmx downloads` | Unfinished downloads |
+| `lmx settings`, `lmx settings get KEY`, `set KEY VALUE`, `reset KEY` | Read and change settings |
+| `lmx status` | The app, the model, the API and the folders |
+| `lmx doctor` | Check the engine, the models folder, the port and the graphics card |
+| `lmx help [command]`, `lmx --version` | Help and version |
+
+`M` is a model name and `V` a version, as `lmx models` shows them, in any case. Commands that show something take `--output json`. Exit codes: 0 done, 1 failed, 2 wrong usage, 130 interrupted.
+
+```sh
+lmx models download qwen4-35b-a3b q4_k_m
+lmx settings set localApiPort 9000
+lmx launch --model qwen4-35b-a3b --context 64k
+lmx connect opencode
+lmx launch --status
+lmx launch --stop
+```
+
+The port of the local API is the setting `localApiPort` (default `8787`), and `lmx launch --port N` overrides it for one start. A started API keeps running after `lmx` ends. `launch` uses your `context` and `idleMins` settings unless you pass `--context` or `--idle`.
+
+Without a terminal, for example in a script, `lmx` never asks: `launch` takes the options and your settings, and `models remove` needs `--yes`.
+
+Not in `lmx`: chats, skills, the PIN and wipe, the agent's permission mode, Hugging Face search, app updates and the choice of microphone.
+
 ## Local OpenAI-Compatible API
 
 Other programs on your computer can use your LocalMaxxer models through an OpenAI-style HTTP API.

@@ -50,6 +50,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 CloseApplications=yes
+ChangesEnvironment=yes
 RestartApplications=no
 
 [Messages]
@@ -83,10 +84,80 @@ begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
 end;
 
+procedure SetPath(Add: Boolean);
+var
+  Root, P: Integer;
+  Key, Old, Rest, Item, Dir, Kept: String;
+  First, Found: Boolean;
+begin
+  if IsAdminInstallMode then
+  begin
+    Root := HKEY_LOCAL_MACHINE;
+    Key := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
+  end
+  else
+  begin
+    Root := HKEY_CURRENT_USER;
+    Key := 'Environment';
+  end;
+  Old := '';
+  if not RegQueryStringValue(Root, Key, 'Path', Old) and RegValueExists(Root, Key, 'Path') then
+    exit;
+  Dir := ExpandConstant('{app}\bin');
+  Rest := Old;
+  Kept := '';
+  First := True;
+  Found := False;
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    if P = 0 then
+    begin
+      Item := Rest;
+      Rest := '';
+    end
+    else
+    begin
+      Item := Copy(Rest, 1, P - 1);
+      Delete(Rest, 1, P);
+    end;
+    if CompareText(RemoveBackslashUnlessRoot(Item), Dir) = 0 then
+    begin
+      if Add then
+        exit;
+      Found := True;
+    end
+    else
+    begin
+      if not First then
+        Kept := Kept + ';';
+      Kept := Kept + Item;
+      First := False;
+    end;
+  end;
+  if Add then
+  begin
+    if (Kept <> '') and (Kept[Length(Kept)] <> ';') then
+      Kept := Kept + ';';
+    Kept := Kept + Dir;
+  end
+  else if not Found then
+    exit;
+  RegWriteExpandStringValue(Root, Key, 'Path', Kept);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    SetPath(True);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data, Models: String;
 begin
+  if CurUninstallStep = usPostUninstall then
+    SetPath(False);
   if CurUninstallStep = usPostUninstall then
   begin
     Data := ExpandConstant('{userappdata}\LocalMaxxer');

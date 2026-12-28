@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('lmx', {
   chooseWorkspace: (): Promise<string | null> => ipcRenderer.invoke('lmx:chooseWorkspace'),
   perf: (patch?: unknown): Promise<{ maxSpeed: boolean } | null> => ipcRenderer.invoke('lmx:perf', patch ?? null),
   localApi: (patch?: unknown): Promise<unknown> => ipcRenderer.invoke('lmx:localApi', patch ?? null),
+  prefsOpen: (mine: unknown): Promise<unknown> => ipcRenderer.invoke('lmx:prefsOpen', mine),
+  prefSet: (key: string, value: unknown): Promise<boolean> => ipcRenderer.invoke('lmx:prefSet', key, value),
   showAgentBrowser: (): Promise<boolean> => ipcRenderer.invoke('lmx:showAgentBrowser'),
   keepAwake: (on: boolean): Promise<boolean> => ipcRenderer.invoke('lmx:keepAwake', on),
   hubSearch: (q: string): Promise<unknown> => ipcRenderer.invoke('lmx:hubSearch', q),
