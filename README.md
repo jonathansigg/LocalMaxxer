@@ -614,7 +614,7 @@ This is the `provider` format, which OpenCode 2 [still reads](https://opencode.a
 - The first request loads the model, so it takes longer. The model is unloaded after 15 minutes without requests and loads again with the next one. The app's **Turn the model off when idle** setting applies to the chat only.
 - With the app's switch the context is 32,768 tokens. A longer conversation gets HTTP 400 (`context_length_exceeded`). Use `--context` from a terminal for more. DeepSeek V4.1 Flash can get a smaller context than asked for, down to 16,384 tokens, depending on your graphics memory.
 - Tool calls go back to your program, which runs them. The engine runs nothing itself. `tool_choice` can turn them off with `"none"`, but it cannot force a call.
-- If you have several versions of a model downloaded, the API picks one to suit your hardware, not the version you chose in the chat.
+- The API uses the version you chose for your chat model. After choosing another one, restart the API. For any other model with several downloaded versions, it picks one to suit your hardware.
 - Text only. A request with an image is rejected, and thinking is turned off.
 - Of the sampling settings, `temperature`, `top_p` and `max_tokens` (or `max_completion_tokens`) are used. `stop` is ignored. DeepSeek and LFM also ignore `temperature` and `top_p`. `n` above 1 and response formats other than text are rejected.
 - With DeepSeek V4.1 Flash a streamed answer arrives in one piece at the end.

@@ -337,6 +337,10 @@ test('a taken port gives a clear error', posix, async () => {
     const a = await app();
     await assert.rejects(l.run('api.start', { port }), new RegExp(`Port ${port} is in use`));
     assert.equal(fs.existsSync(file('settings.json')) && stored().localApi === true, false);
+    const other = await freePort();
+    await l.run('settings.set', { key: 'localApiPort', value: other });
+    await l.run('settings.set', { key: 'maxSpeed', value: false });
+    assert.deepEqual([stored().localApiPort, stored().maxSpeed, runs('api').length], [other, false, 0]);
     await a.do('patch', { localApiPort: port });
     const moved = await a.do('switchApi', true);
     assert.equal(moved.state, 'on');

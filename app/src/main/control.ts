@@ -156,9 +156,10 @@ export class Control {
     if (key === 'model' && typeof next === 'string') await this.use(next, undefined, signal);
     else {
       await this.exclusive(async () => {
+        const turn = this.turn;
         await this.apply(spec, next, false);
         const s = await this.core.api.settled();
-        if (s.state === 'error' && ['localApi', 'localApiPort', 'modelsDir', 'maxSpeed'].includes(key)) throw new Error(`${key} was changed, but the API could not start. ${s.error ?? ''}`.trim());
+        if (s.state === 'error' && this.turn !== turn) throw new Error(`${key} was changed, but the API could not start. ${s.error ?? ''}`.trim());
       }, signal);
     }
     return this.core.settings.info(key);
@@ -398,7 +399,7 @@ export class Control {
     if (typeof id !== 'string' || imported(id)) return want;
     const there = await this.versions(id);
     if (variant && !auto && there.includes(variant)) return { ...want, variant };
-    if (LMX_API_VARIANT && (!LMX_API_MODEL || LMX_API_MODEL === id)) return want;
+    if (LMX_API_VARIANT && (!LMX_API_MODEL || LMX_API_MODEL === id)) return want.model ? want : { ...want, model: id, auto: 'model' };
     const pref = this.core.settings.prefs()[`variant.${id}`] as string | undefined;
     return pref && there.includes(pref) ? { ...want, model: id, variant: pref, auto: want.model ? 'variant' : 'model' } : want;
   }

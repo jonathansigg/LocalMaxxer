@@ -331,9 +331,11 @@ fn usable(id: &str) -> Result<(), Fail> {
     Err(Fail { code: Some("model_not_found"), ..fail(404, format!("the model '{id}' {why}")) })
 }
 
+/// A version goes by its catalog id or by its folder, as the app names one added from Hugging Face.
 fn installed(id: &str, variant: Option<&str>) -> Result<(), Fail> {
+    let folder = |v: &str| runtime::find_variant(id, Some(v)).is_some_and(|p| p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == v));
     match variant {
-        Some(v) if runtime::variant_for(id, v).as_deref() != Some(v) => Err(fail(404, format!("the model '{id}' has no downloaded version '{v}'"))),
+        Some(v) if runtime::variant_for(id, v).as_deref() != Some(v) && !folder(v) => Err(fail(404, format!("the model '{id}' has no downloaded version '{v}'"))),
         _ => Ok(()),
     }
 }
@@ -963,11 +965,11 @@ mod option_tests {
         if std::env::var("LMX_VARIANT_TEST").is_ok() {
             let dir_of = |v: &str| runtime::find_variant(ID, Some(v)).unwrap().parent().unwrap().file_name().unwrap().to_str().unwrap().to_string();
             assert_eq!(dir_of(""), "ggml-org-Q8_0");
-            for (v, dir) in [("q4_k_m", "ggml-org-Q4_K_M"), ("q8_0", "ggml-org-Q8_0"), ("someone-Uncensored-Q4", "someone-Uncensored-Q4")] {
+            for (v, dir) in [("q4_k_m", "ggml-org-Q4_K_M"), ("q8_0", "ggml-org-Q8_0"), ("ggml-org-Q4_K_M", "ggml-org-Q4_K_M"), ("someone-Uncensored-Q4", "someone-Uncensored-Q4")] {
                 assert!(installed(ID, Some(v)).is_ok(), "{v}");
                 assert_eq!(dir_of(v), dir);
             }
-            for v in ["ud_q5_k_m", "nope", "empty", "..", "ggml-org-Q4_K_M"] {
+            for v in ["ud_q5_k_m", "nope", "empty", "..", "unsloth-UD-Q5_K_M"] {
                 assert!(installed(ID, Some(v)).unwrap_err().message.contains(&format!("no downloaded version '{v}'")));
             }
             assert!(installed(ID, None).is_ok());
