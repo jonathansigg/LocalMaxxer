@@ -206,7 +206,7 @@ install_macos() {
     if [ -f "$LMX_DMG.sha256" ]; then cp "$LMX_DMG.sha256" "$tmp/sum"; fi
   else
     say "Downloading the latest release..."
-    fetch "$BASE/$asset" "$pkg" || die "Could not download LocalMaxxer. Check your connection, then try again."
+    fetch "$BASE/$asset" "$pkg" || die "Could not download LocalMaxxer. $REPO may have no release yet. Otherwise, check your connection and try again."
     fetch "$BASE/$asset.sha256" "$tmp/sum" || die "Could not download the checksum. Nothing was installed."
   fi
   if [ -f "$tmp/sum" ]; then
