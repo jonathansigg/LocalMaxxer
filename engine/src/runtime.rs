@@ -716,14 +716,15 @@ pub struct GenParams {
     pub name: bool,
     pub real: bool,
     pub form: Option<Arc<crate::form::Form>>,
+    pub client_tools: Option<Arc<str>>,
 }
 
 impl GenParams {
     pub fn for_effort(effort: Effort, max_tokens: usize) -> GenParams {
         if effort == Effort::Off {
-            GenParams { effort, temp: 0.7, top_k: 20, top_p: 0.8, max_tokens, think_limit: 0, no_tools: false, act_first: false, twice: false, early: false, refused: Vec::new(), place: None, made: None, copy_ahead: false, summary: false, fold: false, plain: false, tools: false, name: false, real: false, form: None }
+            GenParams { effort, temp: 0.7, top_k: 20, top_p: 0.8, max_tokens, think_limit: 0, no_tools: false, act_first: false, twice: false, early: false, refused: Vec::new(), place: None, made: None, copy_ahead: false, summary: false, fold: false, plain: false, tools: false, name: false, real: false, form: None, client_tools: None }
         } else {
-            GenParams { effort, temp: 1.0, top_k: 20, top_p: 0.95, max_tokens, think_limit: 0, no_tools: false, act_first: false, twice: false, early: false, refused: Vec::new(), place: None, made: None, copy_ahead: false, summary: false, fold: false, plain: false, tools: false, name: false, real: false, form: None }
+            GenParams { effort, temp: 1.0, top_k: 20, top_p: 0.95, max_tokens, think_limit: 0, no_tools: false, act_first: false, twice: false, early: false, refused: Vec::new(), place: None, made: None, copy_ahead: false, summary: false, fold: false, plain: false, tools: false, name: false, real: false, form: None, client_tools: None }
         }
     }
 }
@@ -762,6 +763,8 @@ struct Turn {
     text: String,
     reasoning: String,
     calls: Vec<tokenizer::ToolCall>,
+    whole: usize,
+    cut: bool,
     n: usize,
     cancelled: bool,
     full: bool,
@@ -795,7 +798,7 @@ fn least(limit: usize, params: &GenParams) -> usize {
 
 fn filled(id: &str, n: usize) -> Turn {
     ipc::send(&Json::obj().set("type", "gen_start").set("id", id).set("prompt_tokens", n).set("prefilled_tokens", n));
-    Turn { text: String::new(), reasoning: String::new(), calls: Vec::new(), n: 0, cancelled: false, full: true, prompt: n, reused: n, ttft_ms: 0.0, secs: 0.0 }
+    Turn { text: String::new(), reasoning: String::new(), calls: Vec::new(), whole: 0, cut: false, n: 0, cancelled: false, full: true, prompt: n, reused: n, ttft_ms: 0.0, secs: 0.0 }
 }
 
 fn context_of(engine: &Engine) -> usize {
@@ -1668,6 +1671,8 @@ fn deep_turn(engine: &Engine, deep: &Mutex<Deep>, id: &str, ids: &[u32], params:
     if !out.thinking && out.call.is_none() {
         tok.remember(&out.reasoning, &out.raw, &out.calls, &out.said);
     }
+    let whole = out.calls.len();
+    let cut = unshut(out.call.as_deref(), true);
     if let Some(buf) = out.call.take() {
         out.calls.extend(parse_dsml(&buf));
     }
@@ -1698,7 +1703,7 @@ fn deep_turn(engine: &Engine, deep: &Mutex<Deep>, id: &str, ids: &[u32], params:
     } else {
         text
     };
-    Ok(Turn { text, reasoning: out.reasoning, calls: out.calls, n, cancelled, full: !cancelled && n >= max_tokens && max_tokens < params.max_tokens, prompt: ids.len(), reused, ttft_ms, secs })
+    Ok(Turn { text, reasoning: out.reasoning, calls: out.calls, whole, cut, n, cancelled, full: !cancelled && n >= max_tokens && max_tokens < params.max_tokens, prompt: ids.len(), reused, ttft_ms, secs })
 }
 
 fn deep_prime(deep: &Mutex<Deep>, ids: &[u32], stop: Box<dyn Fn() -> bool + Send>) -> Result<usize, String> {
@@ -2113,15 +2118,16 @@ fn turn_once(engine: &Engine, id: &str, ids: &[u32], params: &GenParams, cancel:
     if tok.style == tokenizer::ChatStyle::Qwen4 && !out.thinking && out.call.is_none() {
         tok.remember(&out.reasoning, &out.raw, &out.calls, &out.said);
     }
+    let (whole, cut) = (out.calls.len(), unshut(out.call.as_deref(), false));
     if let Some(buf) = out.call.take() {
         if out.lfm {
-            out.calls.extend(parse_lfm_calls(&buf));
+            out.calls.extend(parse_lfm_calls(&buf, out.order.as_deref()));
         } else if let Some(c) = parse_call(&buf) {
             out.calls.push(c);
         }
     }
     let n = out.n;
-    Ok(Ok(Turn { text: out.raw, reasoning: out.reasoning, calls: out.calls, n, cancelled, full: !cancelled && n >= max_tokens && max_tokens < params.max_tokens, prompt: ids.len(), reused, ttft_ms, secs: first.elapsed().as_secs_f64() }))
+    Ok(Ok(Turn { text: out.raw, reasoning: out.reasoning, calls: out.calls, whole, cut, n, cancelled, full: !cancelled && n >= max_tokens && max_tokens < params.max_tokens, prompt: ids.len(), reused, ttft_ms, secs: first.elapsed().as_secs_f64() }))
 }
 
 fn parts(tok: &tokenizer::Tokenizer, messages: &[ChatMessage], tools: Option<&str>, wrote: usize) -> Json {
@@ -2148,6 +2154,12 @@ fn done_json(t: &Turn, total_n: usize, secs: f64, ttft: f64) -> Json {
         .set("tok_s", if total_n > 1 { (total_n - 1) as f64 / secs.max(1e-9) } else { 0.0 })
         .set("prompt_tokens", t.prompt)
         .set("prefilled_tokens", t.reused)
+}
+
+fn client_done(done: Json, t: &Turn) -> Json {
+    let pair = |a: &(String, String)| Json::Arr(vec![Json::from(&a.0), Json::from(&a.1)]);
+    let calls: Vec<Json> = t.calls[..t.whole].iter().map(|c| Json::obj().set("name", &c.name).set("args", c.args.iter().map(pair).collect::<Vec<_>>())).collect();
+    done.set("calls", calls).set("text", &t.text).set("cut", t.cut)
 }
 
 pub static PRIME_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2257,14 +2269,21 @@ pub fn settle(engine: &Engine) {
 
 pub fn generate(engine: Arc<Engine>, id: String, mut messages: Vec<ChatMessage>, mut params: GenParams, cancel: Arc<AtomicBool>) {
     let _perf = crate::os::perf_hold();
+    let client = params.client_tools.clone();
+    if let Some(t) = &client {
+        params.tools = true;
+        params.no_tools = false;
+        params.plain = false;
+        params.form = engine.deep.is_some().then(|| Arc::new(crate::form::Form::new(t)));
+    }
     let noted = engine.deep.is_none() && (params.plain || params.effort == Effort::Off && engine.tok.style != tokenizer::ChatStyle::Qwen4);
     if noted {
         messages.insert(0, ChatMessage::new("system", &plain_note(&engine, params.effort, params.plain)));
     }
-    if engine.deep.is_none() {
+    if engine.deep.is_none() && !(client.is_some() && engine.tok.lfm_tools) {
         messages.insert(noted as usize, ChatMessage::new("system", tools::STYLE));
     }
-    let mut ids = match tokenizer::chat_prompt(&engine.tok, &messages, params.effort) {
+    let mut ids = match tokenizer::chat_prompt_with(&engine.tok, &messages, params.effort, client.as_deref()) {
         Ok(ids) => ids,
         Err(e) => {
             ipc::send(&Json::obj().set("type", "error").set("id", &id).set("message", e));
@@ -2278,14 +2297,19 @@ pub fn generate(engine: Arc<Engine>, id: String, mut messages: Vec<ChatMessage>,
     let base = if noted { plain_base(&engine, params.effort) } else { Vec::new() };
     let base_len = if ids.starts_with(&base) { base.len() } else { 0 };
     if params.name && engine.deep.is_none() {
-        name_chat(&engine, &id, &messages, params.effort, None, base_len, stop_with(&cancel));
+        name_chat(&engine, &id, &messages, params.effort, client.as_deref(), base_len, stop_with(&cancel));
     }
     match run_turn(&engine, &id, &ids, &params, &cancel, base_len) {
         Ok(t) => {
-            ipc::send(&Json::obj().set("type", "done").set("id", &id).set("cancelled", t.cancelled).set("stats", done_json(&t, t.n, t.secs, t.ttft_ms).set("parts", parts(&engine.tok, &messages, None, t.n))));
+            let done = Json::obj().set("type", "done").set("id", &id).set("cancelled", t.cancelled).set("stats", done_json(&t, t.n, t.secs, t.ttft_ms).set("parts", parts(&engine.tok, &messages, client.as_deref(), t.n)));
+            ipc::send(&if client.is_some() { client_done(done, &t) } else { done });
             if params.name && engine.deep.is_some() {
-                messages.push(ChatMessage::new("assistant", t.text.trim()));
-                name_chat(&engine, &id, &messages, params.effort, None, 0, idle_stop());
+                let mut said = ChatMessage::new("assistant", t.text.trim());
+                if client.is_some() {
+                    said.tool_calls = t.calls[..t.whole].to_vec();
+                }
+                messages.push(said);
+                name_chat(&engine, &id, &messages, params.effort, client.as_deref(), 0, idle_stop());
             }
         }
         Err(e) => ipc::send(&Json::obj().set("type", "error").set("id", &id).set("message", e)),
@@ -3063,11 +3087,17 @@ struct Out<'a> {
     lfm: bool,
     dsml: Option<u32>,
     drafting: bool,
+    order: Option<Vec<(String, Vec<String>)>>,
 }
 
+const DSML_OPEN: &str = "<｜DSML｜";
 const DSML_END: [&str; 2] = ["</｜DSML｜ calls>", "</｜DSML｜calls>"];
 const DSML_DONE: [&str; 2] = ["</｜DSML｜ invoke>", "</｜DSML｜invoke>"];
 const DSML_CALL: [&str; 2] = ["<｜DSML｜ invoke name=\"", "<｜DSML｜invoke name=\""];
+
+fn unshut(call: Option<&str>, dsml: bool) -> bool {
+    call.map(|b| !dsml || b.contains(DSML_OPEN)).unwrap_or(false)
+}
 
 fn mark_at(s: &str, marks: &[&str]) -> Option<(usize, usize)> {
     marks.iter().filter_map(|m| s.find(m).map(|i| (i, i + m.len()))).min()
@@ -3107,6 +3137,7 @@ impl<'a> Out<'a> {
             lfm: tok.lfm_tools,
             dsml: if tok.style == tokenizer::ChatStyle::DeepSeek { tok.special(tokenizer::DSML) } else { None },
             drafting: false,
+            order: params.client_tools.as_deref().filter(|_| tok.lfm_tools).map(client_order),
         }
     }
 
@@ -3361,7 +3392,7 @@ impl<'a> Out<'a> {
                 let s = std::mem::take(buf);
                 self.call = None;
                 if self.lfm {
-                    self.calls.extend(parse_lfm_calls(&s));
+                    self.calls.extend(parse_lfm_calls(&s, self.order.as_deref()));
                 } else if let Some(c) = parse_call(&s) {
                     self.calls.push(c);
                 }
@@ -3669,7 +3700,30 @@ impl Py<'_> {
     }
 }
 
-pub fn parse_lfm_calls(s: &str) -> Vec<tokenizer::ToolCall> {
+fn client_order(tools: &str) -> Vec<(String, Vec<String>)> {
+    tools
+        .lines()
+        .filter_map(|l| crate::json::parse(l).ok())
+        .filter_map(|j| {
+            let f = j.get("function")?;
+            let keys = match f.get("parameters").and_then(|p| p.get("properties")) {
+                Some(Json::Obj(props)) => props.iter().map(|p| p.0.clone()).collect(),
+                _ => Vec::new(),
+            };
+            Some((f.str_of("name")?.to_string(), keys))
+        })
+        .collect()
+}
+
+fn arg_name<'a>(order: Option<&'a [(String, Vec<String>)]>, name: &str, i: usize) -> &'a str {
+    match order {
+        Some(o) => o.iter().find(|t| t.0 == name).and_then(|t| t.1.get(i)).map(String::as_str),
+        None => tools::positional(name, i),
+    }
+    .unwrap_or("value")
+}
+
+pub fn parse_lfm_calls(s: &str, order: Option<&[(String, Vec<String>)]>) -> Vec<tokenizer::ToolCall> {
     let t = s.trim();
     let mut out = Vec::new();
     let body = t.trim_start_matches('[').trim_start();
@@ -3727,7 +3781,7 @@ pub fn parse_lfm_calls(s: &str) -> Vec<tokenizer::ToolCall> {
                 key
             } else {
                 p.i = save;
-                let k = tools::positional(&name, pos).unwrap_or("value").to_string();
+                let k = arg_name(order, &name, pos).to_string();
                 pos += 1;
                 k
             };
@@ -3838,4 +3892,64 @@ pub fn parse_call(s: &str) -> Option<tokenizer::ToolCall> {
         args = loose_args(rest[e + 1..].split("</function>").next().unwrap_or(""));
     }
     (!name.is_empty()).then_some(tokenizer::ToolCall { name, args })
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+
+    const TOOLS: &str = "{\"type\": \"function\", \"function\": {\"name\": \"read\", \"parameters\": {\"type\": \"object\", \"properties\": {\"filePath\": {\"type\": \"string\"}, \"limit\": {\"type\": \"number\"}}}}}\n{\"type\": \"function\", \"function\": {\"name\": \"todoread\"}}\n";
+
+    fn args(c: &tokenizer::ToolCall) -> Vec<(&str, &str)> {
+        c.args.iter().map(|a| (a.0.as_str(), a.1.as_str())).collect()
+    }
+
+    fn turn(text: &str, calls: Vec<tokenizer::ToolCall>, whole: usize, cut: bool) -> Turn {
+        Turn { text: text.to_string(), reasoning: String::new(), calls, whole, cut, n: 0, cancelled: false, full: false, prompt: 0, reused: 0, ttft_ms: 0.0, secs: 0.0 }
+    }
+
+    #[test]
+    fn client_names_positional_args_from_its_schema() {
+        let order = client_order(TOOLS);
+        let calls = parse_lfm_calls("[read('a.txt', 5, 'x'), todoread(), shell('ls')]", Some(&order));
+        assert_eq!(args(&calls[0]), [("filePath", "a.txt"), ("limit", "5"), ("value", "x")]);
+        assert!(calls[1].args.is_empty());
+        assert_eq!(args(&calls[2]), [("value", "ls")]);
+        assert_eq!(args(&parse_lfm_calls("[read(limit=2, 'a.txt')]", Some(&order))[0]), [("limit", "2"), ("filePath", "a.txt")]);
+    }
+
+    #[test]
+    fn client_free_calls_keep_the_built_in_names() {
+        let calls = parse_lfm_calls("[read('a.txt', 5), shell('ls'), nope(1)]", None);
+        assert_eq!(args(&calls[0]), [("path", "a.txt"), ("offset", "5")]);
+        assert_eq!(args(&calls[1]), [("command", "ls")]);
+        assert_eq!(args(&calls[2]), [("value", "1")]);
+    }
+
+    #[test]
+    fn client_done_lists_whole_calls_in_order_with_every_key() {
+        let calls = parse_lfm_calls("[shell(command='ls', brief='list', n=1), read('a')]", None);
+        let j = client_done(Json::obj().set("type", "done"), &turn("Hi", calls, 2, false));
+        assert_eq!(j.to_string(), "{\"type\":\"done\",\"calls\":[{\"name\":\"shell\",\"args\":[[\"command\",\"ls\"],[\"brief\",\"list\"],[\"n\",\"1\"]]},{\"name\":\"read\",\"args\":[[\"path\",\"a\"]]}],\"text\":\"Hi\",\"cut\":false}");
+    }
+
+    #[test]
+    fn client_done_leaves_out_a_cut_call() {
+        let mut calls = parse_lfm_calls("[read('a')]", None);
+        calls.extend(parse_call("\n<function=write>\n<parameter=content>\nhalf a fi"));
+        assert_eq!(calls.len(), 2);
+        let j = client_done(Json::obj(), &turn("", calls, 1, true));
+        assert_eq!(j.get("calls").and_then(|c| c.as_arr()).map(|c| c.len()), Some(1));
+        assert_eq!(j.bool_of("cut"), Some(true));
+    }
+
+    #[test]
+    fn client_cut_means_a_call_is_open_not_just_its_block() {
+        assert!(!unshut(None, true) && !unshut(None, false));
+        assert!(unshut(Some(""), false));
+        assert!(!unshut(Some("\n"), true) && !unshut(Some("\n</｜DSML｜ ca"), true));
+        assert!(unshut(Some("<｜DSML｜ calls>\n"), true));
+        assert!(unshut(Some("\n<｜DSML｜ inv"), true));
+        assert!(unshut(Some("<｜DSML｜ invoke name=\"write\">\n<｜DSML｜ parameter name=\"content\" string=\"true\">half"), true));
+    }
 }
