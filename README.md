@@ -1,3 +1,5 @@
+> **This is a fork** of [LocalMaxxer/LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer). Outside [Build From Source](#build-from-source), the download links and install commands below still install the original, not this fork.
+
 <p align="center">
   <img src="assets/hero.webp" width="100%" alt="LocalMaxxer starting up, then Qwen 4 writing a lock-free queue in Rust at 100 tokens per second">
 </p>
@@ -725,8 +727,8 @@ Open **Settings > Version & Updates** and click *Check for updates*. It works th
 
 <table>
 <tr><th width="170" align="left">Operating&nbsp;system</th><th width="720" align="left">How to build it</th></tr>
-<tr><td><img src="assets/icons/windows.svg" height="16" alt="">&nbsp;<b>Windows</b></td><td>1. Install <a href="https://rustup.rs">Rust</a>, <a href="https://nodejs.org">Node.js</a> and the <a href="https://vulkan.lunarg.com/sdk/home#windows">Vulkan SDK</a>.<br>2. <a href="https://github.com/LocalMaxxer/LocalMaxxer/archive/refs/heads/main.zip">Download the source</a>, unpack it and open PowerShell in that folder.<br>3. Run <code>powershell -ep bypass -file scripts\package-windows.ps1</code></td></tr>
-<tr><td><img src="assets/icons/linux.svg" height="16" alt="">&nbsp;<b>Linux</b></td><td>Run <code>curl -fsSL https://github.com/LocalMaxxer/LocalMaxxer/raw/main/install.sh | LMX_FROM_SOURCE=1 sh</code></td></tr>
+<tr><td><img src="assets/icons/windows.svg" height="16" alt="">&nbsp;<b>Windows</b></td><td>1. Install <a href="https://rustup.rs">Rust</a>, <a href="https://nodejs.org">Node.js</a> and the <a href="https://vulkan.lunarg.com/sdk/home#windows">Vulkan SDK</a>.<br>2. <a href="https://github.com/jonathansigg/LocalMaxxer/archive/refs/heads/main.zip">Download the source</a>, unpack it and open PowerShell in that folder.<br>3. Run <code>powershell -ep bypass -file scripts\package-windows.ps1</code></td></tr>
+<tr><td><img src="assets/icons/linux.svg" height="16" alt="">&nbsp;<b>Linux</b></td><td>Run <code>curl -fsSL https://github.com/jonathansigg/LocalMaxxer/raw/main/install.sh | LMX_FROM_SOURCE=1 sh</code></td></tr>
 </table>
 
 On Windows the finished app lands in the `release` folder. On Linux it gets installed right away.
