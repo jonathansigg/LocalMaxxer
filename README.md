@@ -1,3 +1,5 @@
+> **This is a fork** of [LocalMaxxer/LocalMaxxer](https://github.com/LocalMaxxer/LocalMaxxer). The ready-made download links and commands further down still install the original, not this fork.
+
 <p align="center">
   <img src="assets/hero.webp" width="100%" alt="LocalMaxxer starting up, then Qwen 4 writing a lock-free queue in Rust at 100 tokens per second">
 </p>
