@@ -8,20 +8,6 @@ export interface ApiStatus {
   url: string;
 }
 
-// `lmx-engine api` has no parent watch, so this small Node process sits in between: the app holds its stdin,
-// and when that pipe closes (switch off, quit or crash) it kills the engine.
-const WATCHDOG = `
-const { spawn } = require('child_process');
-const job = JSON.parse(process.argv[process.argv.length - 1]);
-delete process.env.ELECTRON_RUN_AS_NODE;
-const child = spawn(job.exe, job.args, { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true });
-const end = () => child.kill();
-child.on('error', (e) => { process.stderr.write(String(e) + '\\n'); process.exitCode = 1; process.stdin.destroy(); });
-child.on('exit', (code) => process.exit(code ?? 1));
-process.stdin.on('end', end).on('error', end).resume();
-for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, end);
-`;
-
 const apiPort = (): number => {
   const n = Number(process.env.LMX_API_PORT);
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : 8787;
@@ -30,6 +16,7 @@ const apiPort = (): number => {
 export class ApiServer extends EventEmitter {
   private child: ChildProcess | null = null;
   private closed: Promise<void> = Promise.resolve();
+  private stopped: Promise<void> = Promise.resolve();
   private run = 0;
   status: ApiStatus = { state: 'off', error: null, url: `http://127.0.0.1:${apiPort()}/v1` };
 
@@ -45,21 +32,23 @@ export class ApiServer extends EventEmitter {
     await gone;
     if (run !== this.run) return;
     if (!fs.existsSync(exe)) return this.set('error', `Engine not found at ${exe}.`);
-    const payload = JSON.stringify({ exe, args: ['api', '--port', String(apiPort())] });
-    const child = spawn(process.execPath, ['-e', WATCHDOG, payload], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: '1' } });
+    const child = spawn(exe, ['api', '--port', String(apiPort()), '--parent-pid', String(process.pid)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env: { ...process.env, ...env } });
     this.child = child;
     let last = '';
     let rest = '';
+    let up = false;
     child.stderr?.on('data', (d: Buffer) => {
       const lines = (rest + d.toString('utf8')).split('\n');
       rest = lines.pop() ?? '';
       for (const line of lines.map((l) => l.trim()).filter(Boolean)) {
         last = line;
         this.emit('log', line);
-        if (run === this.run && line.includes('api listening on')) this.set('on');
+        if (run === this.run && line.includes('api listening on')) {
+          up = true;
+          this.set('on');
+        }
       }
     });
-    child.stdin?.on('error', () => {});
     this.closed = new Promise((resolve) => {
       const done = (why: string) => {
         if (this.child === child) this.child = null;
@@ -70,24 +59,30 @@ export class ApiServer extends EventEmitter {
         resolve();
       };
       child.on('error', (err) => done(String(err)));
-      child.on('close', (code) => done(rest.trim() || last || `The API process exited (code ${code}).`));
+      child.on('close', (code, signal) => {
+        const said = rest.trim() || last;
+        done(up || !said || said.startsWith('[info]') ? `The API process exited (code ${code ?? signal}).` : said);
+      });
     });
   }
 
+  /** Resolves when the engine is gone, or after 5 seconds if it cannot be killed. */
   stop(): Promise<void> {
     this.run += 1;
     const child = this.child;
+    this.child = null;
     if (this.status.state !== 'off') this.set('off');
-    if (!child || child.stdin?.writableEnded) return this.closed;
-    child.stdin?.end();
-    const soft = setTimeout(() => child.kill(), 3000);
-    const hard = setTimeout(() => child.kill('SIGKILL'), 5000);
-    soft.unref();
-    hard.unref();
-    child.once('close', () => {
-      clearTimeout(soft);
-      clearTimeout(hard);
+    if (!child) return this.stopped;
+    child.kill();
+    const hard = setTimeout(() => child.kill('SIGKILL'), 3000);
+    this.stopped = new Promise((resolve) => {
+      const limit = setTimeout(resolve, 5000);
+      void this.closed.then(() => {
+        clearTimeout(hard);
+        clearTimeout(limit);
+        resolve();
+      });
     });
-    return this.closed;
+    return this.stopped;
   }
 }

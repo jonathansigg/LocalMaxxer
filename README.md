@@ -477,7 +477,7 @@ One button checks GitHub for a new version, and one more installs it. There are 
 
 Other programs on your computer can use your LocalMaxxer models through an OpenAI-style HTTP API.
 
-**Base URL:** `http://127.0.0.1:8787/v1`. It listens on localhost only, so other computers can't reach it. No API key is needed. Requests from web pages are refused.
+**Base URL:** `http://127.0.0.1:8787/v1`. It listens on localhost only, so other computers can't reach it. No API key is needed. Web pages can't use it (see [Limits](#limits)).
 
 ### Turn It On
 
@@ -536,6 +536,8 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
       "models": {
         "qwen4-35b-a3b": {
           "name": "Qwen 4 35B-A3B",
+          "tool_call": false,
+          "modalities": { "input": ["text"], "output": ["text"] },
           "limit": { "context": 32768, "output": 8192 }
         }
       }
@@ -544,16 +546,20 @@ Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.
 }
 ```
 
+**opencode can chat with the model, but it cannot read or edit files.** The API currently ignores tool calls: tools sent with a request are dropped.
+
 This is the `provider` format, which OpenCode 2 [still reads](https://opencode.ai/docs/migrate-v1/).
 
 ### Limits
 
 - One answer at a time. Another request waits for up to 60 seconds, then gets HTTP 503.
 - The first request loads the model, so it takes longer. The model is unloaded after 15 minutes without requests and loads again with the next one. The app's **Turn the model off when idle** setting applies to the chat only.
-- With the app's switch the context is 32,768 tokens. A longer conversation gets HTTP 400 (`context_length_exceeded`). Use `--context` from a terminal for more.
+- With the app's switch the context is 32,768 tokens. A longer conversation gets HTTP 400 (`context_length_exceeded`). Use `--context` from a terminal for more. DeepSeek V4.1 Flash can get a smaller context than asked for, down to 16,384 tokens, depending on your graphics memory.
+- Tool calls are currently ignored. Tools in a request are dropped, so the model only answers in text.
+- If you have several versions of a model downloaded, the API picks one to suit your hardware, not the version you chose in the chat.
 - Text only. A request with an image is rejected, and thinking is turned off.
 - Of the sampling settings, `temperature`, `top_p` and `max_tokens` (or `max_completion_tokens`) are used. `stop` is ignored. `n` above 1 and response formats other than text are rejected.
-- There is no password, so any program on your computer can use it. A request with an `Origin` header, which web pages send, gets HTTP 403, and so does one addressed to any host other than `127.0.0.1` or `localhost`.
+- There is no password, so any program on your computer can use it. Web pages can't use your models: a request with an `Origin` header, or one addressed to any host other than `127.0.0.1` or `localhost`, gets HTTP 403. A plain `GET` without an `Origin` header is answered, but the page can't read the answer.
 - It keeps answering while the app is locked with your PIN. It has no access to your chats.
 
 ## FAQ

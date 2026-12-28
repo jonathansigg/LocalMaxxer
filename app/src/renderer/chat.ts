@@ -233,7 +233,7 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void): 
   });
   let localApi: LocalApi | null = null;
   void window.lmx.localApi().then((a) => {
-    localApi = a;
+    localApi ??= a;
   });
   void window.lmx.agentSettings().then((s) => {
     agentCfg = s;
@@ -1720,10 +1720,12 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void): 
       : state === 'starting' ? `Starting… ${twice}`
       : state === 'on' ? `Running at ${localApi?.url}, for programs on this ${PC} only, without a password. ${twice}`
       : `Lets other programs on this ${PC} use your models through an OpenAI-compatible address. ${twice}`;
-    return setRow('Allow local API', sub, h('button', {
-      class: `switch ${on ? 'on' : ''}`, role: 'switch', 'aria-checked': String(on), type: 'button',
-      onclick: async () => { localApi = await window.lmx.localApi({ enabled: !on }); renderModels(); },
-    }, h('span', { class: 'knob' })));
+    // The `local_api` events redraw the row. The reply to this call can be older than them.
+    const set = (enabled: boolean) => void window.lmx.localApi({ enabled });
+    return setRow('Allow local API', sub, h('div', { class: 'row-acts' },
+      state === 'error' && localApi?.enabled ? h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => set(false) }, 'Turn off') : null,
+      h('button', { class: `switch ${on ? 'on' : ''}`, role: 'switch', 'aria-checked': String(on), type: 'button', onclick: () => set(!on) }, h('span', { class: 'knob' })),
+    ));
   }
 
   const openTiers = new Set<number>();

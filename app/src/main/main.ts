@@ -6,7 +6,7 @@ import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { AgentBrowser, SearchEngine } from './agentBrowser';
-import { ApiServer, ApiStatus } from './apiServer';
+import { ApiServer } from './apiServer';
 import { DocResult, readDoc, writeDoc } from './docs';
 import { Downloads, VariantSpec } from './downloads';
 import { GgufProbe, headerFile, hubSearch, probeGguf, quantVariants, repoListing } from './hub';
@@ -289,7 +289,7 @@ async function panic(): Promise<string[]> {
   vault.lock();
   engine?.stop();
   engine = null;
-  await apiServer.stop();
+  void apiServer.stop();
   agentBrowser.close();
   for (const s of [session.defaultSession, session.fromPartition('persist:lmx-agent')]) {
     await Promise.allSettled([s.clearStorageData(), s.clearCache()]);
@@ -472,22 +472,24 @@ const engineEnv = (): Record<string, string> => ({ LMX_MODELS: modelsDir(), ...(
 const apiServer = new ApiServer();
 const apiInfo = () => ({ enabled: settings.localApi === true, ...apiServer.status });
 
+const apiLog = (): string => path.join(app.getPath('userData'), 'api.log');
+
 function restartApi(): void {
-  if (settings.localApi) void apiServer.start(enginePath(), engineEnv());
+  if (!settings.localApi || wiping) return;
+  try {
+    fsSync.writeFileSync(apiLog(), '');
+  } catch {
+  }
+  void apiServer.start(enginePath(), engineEnv());
 }
 
-apiServer.on('status', (s: ApiStatus) => {
-  if (s.state === 'error') {
-    settings = { ...settings, localApi: false };
-    saveSettings(settings);
-  }
+apiServer.on('status', () => {
   toUI({ type: 'local_api', ...apiInfo() });
 });
 apiServer.on('log', (line: string) => {
   console.log(`[api] ${line}`);
-  const file = path.join(app.getPath('userData'), 'api.log');
   try {
-    if (!fsSync.existsSync(file) || fsSync.statSync(file).size < 1_000_000) fsSync.appendFileSync(file, `[${new Date().toISOString()}] ${line}\n`);
+    if (fsSync.statSync(apiLog()).size < 4_000_000) fsSync.appendFileSync(apiLog(), `[${new Date().toISOString()}] ${line}\n`);
   } catch {
   }
 });
@@ -763,8 +765,11 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
         engine?.send({ type: 'unload' });
         await apiServer.stop();
         await new Promise((r) => setTimeout(r, 1500));
-        await downloads.remove(model, variant);
-        restartApi();
+        try {
+          await downloads.remove(model, variant);
+        } finally {
+          restartApi();
+        }
       } else return false;
       return true;
     });
