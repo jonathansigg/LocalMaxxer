@@ -1,7 +1,7 @@
 function Install-LocalMaxxer {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
-  $repo = if ($env:LMX_REPO) { $env:LMX_REPO } else { 'LocalMaxxer/LocalMaxxer' }
+  $repo = if ($env:LMX_REPO) { $env:LMX_REPO } else { 'jonathansigg/LocalMaxxer' }
   $dir = if ($env:LMX_INSTALL_DIR) { $env:LMX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\LocalMaxxer' }
   $asset = 'LocalMaxxer-windows-x64.zip'
   $ua = @{ 'User-Agent' = 'LocalMaxxer-installer' }
@@ -25,7 +25,12 @@ function Install-LocalMaxxer {
       Write-Host '  Using a local build.'
     } else {
       Write-Host '  Finding the latest release...'
-      $rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers ($ua + @{ Accept = 'application/vnd.github+json' })
+      try {
+        $rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers ($ua + @{ Accept = 'application/vnd.github+json' })
+      } catch {
+        if ([int]$_.Exception.Response.StatusCode -eq 404) { throw "$repo has no release yet, so there is nothing to install." }
+        throw
+      }
       $a = $rel.assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
       if (-not $a) { throw "The latest release ($($rel.tag_name)) has no $asset yet." }
       if ($a.digest -and $a.digest -like 'sha256:*') { $want = $a.digest.Substring(7) }

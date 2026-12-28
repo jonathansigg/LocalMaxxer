@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="${LMX_REPO:-LocalMaxxer/LocalMaxxer}"
+REPO="${LMX_REPO:-jonathansigg/LocalMaxxer}"
 BASE="${LMX_BASE_URL:-https://github.com/$REPO/releases/latest/download}"
 GLSLANG_VERSION=16.6.0
 NODE_VERSION=26.15.0
@@ -206,7 +206,7 @@ install_macos() {
     if [ -f "$LMX_DMG.sha256" ]; then cp "$LMX_DMG.sha256" "$tmp/sum"; fi
   else
     say "Downloading the latest release..."
-    fetch "$BASE/$asset" "$pkg" || die "Could not download LocalMaxxer. Check your connection, then try again."
+    fetch "$BASE/$asset" "$pkg" || die "Could not download LocalMaxxer. $REPO may have no release yet. Otherwise, check your connection and try again."
     fetch "$BASE/$asset.sha256" "$tmp/sum" || die "Could not download the checksum. Nothing was installed."
   fi
   if [ -f "$tmp/sum" ]; then
