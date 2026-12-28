@@ -473,6 +473,86 @@ Give LocalMaxxer a prompt and a schedule, and it does the work on time. A job ca
 
 One button checks GitHub for a new version, and one more installs it. There are no pop-ups, no background downloads, and no forced restarts.
 
+## Local OpenAI-Compatible API
+
+Other programs on your computer can use your LocalMaxxer models through an OpenAI-style HTTP API.
+
+**Base URL:** `http://127.0.0.1:8787/v1`. It listens on localhost only, so other computers can't reach it. No API key is needed.
+
+### Turn It On
+
+Open **Settings > Model & memory** and switch on **Allow local API**. It is off by default. Once on, it starts with the app and stops when you quit or switch it off. It uses the same models folder and **Maximum speed** setting as the chat.
+
+The API runs as its own process with its own copy of the model, so using it while chatting in the app can need twice the graphics memory and RAM.
+
+You can also run the engine yourself from a terminal (don't do this while the switch is on, both want the same port). Set `LMX_MODELS` to your [models folder](#where-does-localmaxxer-store-models-and-chats). With the standard install on Linux:
+
+```sh
+LMX_MODELS="$HOME/.local/share/LocalMaxxer/models" \
+  "$HOME/.local/share/LocalMaxxer/app/resources/engine/lmx-engine" api --port 8787
+```
+
+On Mac the engine is at `/Applications/LocalMaxxer.app/Contents/Resources/engine/lmx-engine`, and on Windows at `%LOCALAPPDATA%\Programs\LocalMaxxer\resources\engine\lmx-engine.exe`.
+
+| Option | Environment variable | Default | What it does |
+|---|---|---|---|
+| `--port` | `LMX_API_PORT` | `8787` | Port to listen on. The app's switch honors the variable too. |
+| `--model <id>` | `LMX_API_MODEL` | `qwen4-35b-a3b` | Model for requests that don't name one |
+| `--context N` | | `32768` | Context length in tokens |
+
+### Model IDs
+
+`qwen4-35b-a3b`, `lfm2.5-8b-a1b` and `deepseek-v4.1-flash`. Download a model in the app before you ask for it. `GET /v1/models` lists all of them and marks which are downloaded.
+
+### curl
+
+```sh
+curl http://127.0.0.1:8787/v1/models
+
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Say hello."}]}'
+```
+
+Add `"stream": true` to get the answer as it is written.
+
+### opencode
+
+Add this to `opencode.json` in your project, or to `~/.config/opencode/opencode.json`, then pick the model with `/models`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "localmaxxer": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LocalMaxxer",
+      "options": {
+        "baseURL": "http://127.0.0.1:8787/v1"
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen 4 35B-A3B",
+          "limit": { "context": 32768, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+This is the `provider` format, which OpenCode 2 [still reads](https://opencode.ai/docs/migrate-v1/).
+
+### Limits
+
+- One request at a time. A second one that arrives meanwhile gets HTTP 503.
+- The first request loads the model, so it takes longer. The model then stays in memory until you switch the API off or quit.
+- With the app's switch the context is 32,768 tokens. A longer conversation fails. Use `--context` from a terminal for more.
+- Text only. Images are ignored, and the model's thinking is not returned.
+- Of the sampling settings, `temperature`, `top_p` and `max_tokens` are used. `stop` is ignored.
+- There is no password. Any program on your computer can use it, and a web page open in your browser may be able to as well. Switch it off when you don't need it.
+- It keeps answering while the app is locked with your PIN. It has no access to your chats.
+
 ## FAQ
 
 ### Can I Run Qwen 4 On An 8 GB GPU?
