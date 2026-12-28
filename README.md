@@ -558,8 +558,9 @@ This is the `provider` format, which OpenCode 2 [still reads](https://opencode.a
 - Tool calls are currently ignored. Tools in a request are dropped, so the model only answers in text.
 - If you have several versions of a model downloaded, the API picks one to suit your hardware, not the version you chose in the chat.
 - Text only. A request with an image is rejected, and thinking is turned off.
-- Of the sampling settings, `temperature`, `top_p` and `max_tokens` (or `max_completion_tokens`) are used. `stop` is ignored. `n` above 1 and response formats other than text are rejected.
-- There is no password, so any program on your computer can use it. Web pages can't use your models: a request with an `Origin` header, or one addressed to any host other than `127.0.0.1` or `localhost`, gets HTTP 403. A plain `GET` without an `Origin` header is answered, but the page can't read the answer.
+- Of the sampling settings, `temperature`, `top_p` and `max_tokens` (or `max_completion_tokens`) are used. `stop` is ignored. DeepSeek and LFM also ignore `temperature` and `top_p`. `n` above 1 and response formats other than text are rejected.
+- With DeepSeek V4.1 Flash a streamed answer arrives in one piece at the end.
+- There is no password, so any program on your computer can use it. Web pages can't use your models: a request with an `Origin` header, or one addressed to any host other than `127.0.0.1` or `localhost`, gets HTTP 403. Requests a page triggers without an `Origin` header, such as images and links, get 403 too.
 - It keeps answering while the app is locked with your PIN. It has no access to your chats.
 
 ## FAQ
