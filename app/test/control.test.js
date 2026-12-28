@@ -7,7 +7,8 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { test, beforeEach, afterEach } = require('node:test');
-const { controlPath, openControl } = require('../dist/main/control.js');
+const { ApiServer } = require('../dist/main/apiServer.js');
+const { Control, controlPath, createCore, openControl } = require('../dist/main/control.js');
 const { SettingsStore, cleanPrefs, defaultModelsDir, userDataDir } = require('../dist/main/settings.js');
 
 const posix = { skip: process.platform === 'win32' };
@@ -15,6 +16,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let dir;
 let apps = [];
 let links = [];
+let servers = [];
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmx-test-'));
@@ -25,6 +27,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const l of links.splice(0)) await l.close();
+  for (const s of servers.splice(0)) s.close();
   for (const a of apps.splice(0)) a.child.kill('SIGKILL');
   for (const r of runs()) {
     try {
@@ -308,7 +311,7 @@ test('the API runs without the app, once, and can be stopped', posix, async () =
   const port = await freePort();
   const l = await link();
   const on = await l.run('api.start', { port, context: 8192, idleMins: 0 });
-  assert.deepEqual(on, { state: 'on', error: null, url: `http://127.0.0.1:${port}/v1`, note: null, port, owner: 'lmx', model: null });
+  assert.deepEqual(on, { state: 'on', error: null, url: `http://127.0.0.1:${port}/v1`, note: null, port, owner: 'lmx', model: null, variant: null, context: 8192 });
   assert.equal(fs.existsSync(controlPath(process.env.LMX_PROFILE)), false);
   const [run] = runs('api');
   assert.deepEqual(run.args, ['api', '--port', String(port), '--context', '8192', '--idle-mins', '0']);
@@ -378,5 +381,219 @@ test('a reused pid is never stopped', posix, async () => {
     assert.equal(fs.existsSync(file('api.json')), false);
   } finally {
     bystander.kill('SIGKILL');
+  }
+});
+
+/** Another command that has the files. */
+async function holder() {
+  const s = net.createServer((c) => c.on('error', () => {}).write('{"localmaxxer":1,"app":false}\n')).listen(controlPath(process.env.LMX_PROFILE));
+  servers.push(s);
+  await once(s, 'listening');
+  return s;
+}
+
+const letGo = async (s) => {
+  s.close();
+  await once(s, 'close');
+};
+
+function two() {
+  const v = (id, sha) => ({ model: 'tiny', id, label: id, note: '', repo: 'a/b', revision: 'x', dir: id, files: [{ path: 'tiny.gguf', bytes: 10, sha256: sha.repeat(64) }] });
+  fs.writeFileSync(file('catalog.json'), JSON.stringify([v('q4', 'a'), v('q8', 'b')]));
+  downloaded('tiny', 'q4');
+  downloaded('tiny', 'q8', 'tiny.gguf', 'b'.repeat(64));
+}
+
+const after = (args, flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+
+test('a request stopped while it waits changes nothing', posix, async () => {
+  tiny();
+  const port = await freePort();
+  for (const [op, args] of [['api.start', { port }], ['download.start', { model: 'tiny', variant: 'q4' }], ['settings.set', { key: 'theme', value: 'light' }]]) {
+    const s = await holder();
+    const l = await link();
+    const stop = new AbortController();
+    const done = assert.rejects(l.run(op, args, undefined, stop.signal), (e) => e.name === 'AbortError', op);
+    await sleep(150);
+    stop.abort();
+    await sleep(50);
+    await letGo(s);
+    await done;
+  }
+  await sleep(500);
+  assert.deepEqual(runs(), []);
+  assert.equal(fs.existsSync(file('settings.json')), false);
+});
+
+test('a start that is stopped leaves no server, whenever that happens', posix, async () => {
+  const port = await freePort();
+  const l = await link();
+  const stop = new AbortController();
+  const done = assert.rejects(l.run('api.start', { port }, undefined, stop.signal), { name: 'AbortError' });
+  await until(() => runs('api').length);
+  stop.abort();
+  await done;
+  await until(() => !lives(runs('api')[0].pid));
+  assert.equal(fs.existsSync(file('api.json')), false);
+
+  tiny();
+  downloaded();
+  const core = createCore(userDataDir, false);
+  const mine = new Control(core, { app: true, engine: () => process.env.LMX_ENGINE, busy: () => null, unload: async () => {}, restartEngine: () => {}, tell: () => {} });
+  const early = new AbortController();
+  const peek = core.downloads.peek.bind(core.downloads);
+  core.downloads.peek = (v) => (early.abort(), peek(v));
+  await assert.rejects(mine.run('api.start', { port, model: 'tiny' }, undefined, early.signal), { name: 'AbortError' });
+  assert.equal(core.api.status.state, 'off');
+  assert.equal(runs('api').length, 1);
+});
+
+test('the API gets the chosen version of the model', posix, async () => {
+  two();
+  const port = await freePort();
+  const l = await link();
+  await l.run('models.use', { model: 'tiny', variant: 'q4' });
+  const start = async (args) => {
+    const on = await l.run('api.start', { port, ...args });
+    const run = runs('api').at(-1).args;
+    assert.deepEqual([after(run, '--model'), after(run, '--variant')], [on.model, on.variant]);
+    return on;
+  };
+  assert.equal((await start({ model: 'tiny' })).variant, 'q4');
+  assert.equal((await (await link()).run('status', {})).api.variant, 'q4');
+  await assert.rejects(l.run('api.start', { model: 'tiny', variant: 'q8' }), /with another version/);
+  await l.run('api.stop', {});
+  assert.equal((await start({ model: 'tiny', variant: 'q8' })).variant, 'q8');
+  await l.run('models.remove', { model: 'tiny', variant: 'q8' });
+  const now = (await l.run('status', {})).api;
+  assert.deepEqual([now.state, now.model, now.variant], ['on', 'tiny', 'q4']);
+  await l.run('api.stop', {});
+  await assert.rejects(l.run('api.start', { model: 'tiny', variant: 'q9' }), /no version called "q9"/);
+  await assert.rejects(l.run('api.start', { model: 'qwen4-35b-a3b', variant: 'q8_0' }), /\(q8_0\) is not downloaded yet/);
+  await assert.rejects(l.run('api.start', { variant: 'q4' }), /which model/);
+
+  const a = await app();
+  await a.do('patch', { localApiPort: port });
+  assert.equal((await a.do('switchApi', true)).state, 'on');
+  const { args } = runs('api').at(-1);
+  assert.deepEqual([after(args, '--model'), after(args, '--variant')], ['tiny', 'q4']);
+});
+
+test('a taken port is refused before the working server stops', posix, async () => {
+  const [first, second] = [await freePort(), await freePort()];
+  const s = net.createServer().listen(0, '127.0.0.1');
+  await once(s, 'listening');
+  const { port } = s.address();
+  try {
+    const a = await app();
+    await a.do('patch', { localApiPort: first });
+    await a.do('switchApi', true);
+    const l = await link();
+    await assert.rejects(l.run('settings.set', { key: 'localApiPort', value: port }), new RegExp(`was not changed. Port ${port} is in use`));
+    assert.deepEqual([stored().localApiPort, (await a.do('api')).state, runs('api').length], [first, 'on', 1]);
+    process.kill(runs('api')[0].pid, 'SIGKILL');
+    await until(async () => (await a.do('api')).state === 'error');
+    await assert.rejects(l.run('settings.set', { key: 'localApiPort', value: port }), /was not changed/);
+    await l.run('settings.set', { key: 'localApiPort', value: second });
+    const now = await a.do('api');
+    assert.deepEqual([now.state, now.url], ['on', `http://127.0.0.1:${second}/v1`]);
+  } finally {
+    s.close();
+  }
+});
+
+test('the folder of the agent can be seen but not changed', async () => {
+  const l = await link();
+  const no = async () => {
+    await assert.rejects(l.run('settings.set', { key: 'agentWorkspace', value: dir }), /can only be changed in the app/);
+    await assert.rejects(l.run('settings.reset', { key: 'agentWorkspace' }), /can only be changed in the app/);
+    assert.deepEqual((await l.run('settings.list', {})).filter((s) => s.readOnly).map((s) => s.key), ['agentWorkspace']);
+  };
+  await no();
+  const a = await app();
+  await no();
+  assert.equal(l.app, true);
+  await a.do('patch', { agentWorkspace: dir });
+  assert.equal((await l.run('settings.list', {})).find((s) => s.key === 'agentWorkspace').value, dir);
+});
+
+test('the app starts nothing before the files are its own', posix, async () => {
+  tiny();
+  fs.writeFileSync(file('settings.json'), JSON.stringify({ localApi: true, localApiPort: await freePort() }));
+  fs.mkdirSync(file('downloader'));
+  fs.writeFileSync(file('downloader/tiny__q4.json'), '{}');
+  fs.utimesSync(file('downloader/tiny__q4.json'), 1, 1);
+  const s = await holder();
+  const a = await app({ APP_WAIT: '100' });
+  assert.equal(a.owned, false);
+  await sleep(500);
+  assert.deepEqual(runs(), []);
+  await letGo(s);
+  await until(() => runs('api').length && runs('download').length);
+  await until(async () => (await a.do('api')).state === 'on');
+  assert.deepEqual([runs('api').length, runs('download').length], [1, 1]);
+});
+
+test('removing the model that the API serves turns it off', posix, async () => {
+  const port = await freePort();
+  const go = async (l) => {
+    await l.run('api.start', { port, model: 'tiny' });
+    const { pid } = runs('api').at(-1);
+    assert.match((await l.run('models.remove', { model: 'tiny' })).note, /served tiny, so it is off now/);
+    assert.equal((await l.run('status', {})).api.state, 'off');
+    assert.equal(lives(pid), false);
+  };
+  const ready = () => (tiny(), downloaded());
+  ready();
+  await go(await link());
+  ready();
+  await app();
+  const l = await link();
+  assert.equal(l.app, true);
+  await go(l);
+  assert.equal(stored().localApi, false);
+  assert.equal(runs('api').length, 2);
+});
+
+test('a folder that others can write to is not trusted', posix, async () => {
+  const { TMPDIR } = process.env;
+  process.env.TMPDIR = dir;
+  process.env.LMX_PROFILE = path.join(dir, 'x'.repeat(120));
+  const sock = controlPath(process.env.LMX_PROFILE);
+  fs.mkdirSync(path.dirname(sock));
+  fs.chmodSync(path.dirname(sock), 0o777);
+  let asked = 0;
+  const s = net.createServer((c) => (asked++, c.on('error', () => {}).write('{"localmaxxer":1,"app":true}\n'))).listen(sock);
+  try {
+    await once(s, 'listening');
+    await assert.rejects(link(), /not a private folder of yours/);
+    assert.equal(asked, 0);
+    fs.chmodSync(path.dirname(sock), 0o700);
+    assert.equal((await link()).app, true);
+  } finally {
+    s.close();
+    if (TMPDIR === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = TMPDIR;
+  }
+});
+
+test('a server is known again in another time zone', { skip: process.platform === 'win32' || !fs.existsSync('/bin/ps') }, async () => {
+  const { TZ } = process.env;
+  const real = Object.getOwnPropertyDescriptor(process, 'platform');
+  const files = { record: () => file('api.json'), log: () => file('api.log') };
+  const port = await freePort();
+  Object.defineProperty(process, 'platform', { ...real, value: 'darwin' });
+  try {
+    process.env.TZ = 'Asia/Tokyo';
+    const api = new ApiServer(() => port, files);
+    await api.start(process.env.LMX_ENGINE, {}, { port }, true);
+    assert.equal(api.status.state, 'on');
+    await api.leave();
+    process.env.TZ = 'America/New_York';
+    assert.equal((await new ApiServer(() => port, files).find())?.port, port);
+  } finally {
+    Object.defineProperty(process, 'platform', real);
+    if (TZ === undefined) delete process.env.TZ;
+    else process.env.TZ = TZ;
   }
 });

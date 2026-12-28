@@ -29,20 +29,20 @@ export interface Deps {
   opencode(): Opencode;
 }
 
-/** Runs a request that Ctrl+C can stop. */
-export async function cancellable<T>(d: Deps, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** Runs a request that Ctrl+C can stop. `after` reads back what really happened and says it. */
+export async function cancellable<T>(d: Deps, run: (signal: AbortSignal) => Promise<T>, after?: () => Promise<string>): Promise<T> {
   const abort = new AbortController();
   const off = d.onInterrupt(() => abort.abort());
   try {
     const result = await run(abort.signal);
-    if (abort.signal.aborted) throw new Interrupted();
-    return result;
+    if (!abort.signal.aborted) return result;
   } catch (e) {
-    if (abort.signal.aborted) throw new Interrupted();
-    throw e;
+    if (!abort.signal.aborted) throw e;
   } finally {
     off();
   }
+  if (after) d.error(`${await after().catch(() => 'Stopped, but what happened could not be read back')}.\n`);
+  throw new Interrupted();
 }
 
 export const clean = (s: unknown): string => String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '');

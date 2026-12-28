@@ -15,8 +15,12 @@ export interface ApiStatus {
 export interface ApiOptions {
   port: number;
   model?: string;
+  /** The version of `model`. */
+  variant?: string;
   context?: number;
   idleMins?: number;
+  /** What the settings chose and nobody asked for: only the version, or the model and its version. */
+  auto?: 'variant' | 'model';
   /** The port is only a wish: another one is taken and told with a `port` event if it is in use. */
   move?: boolean;
 }
@@ -53,7 +57,7 @@ const answers = (port: number): Promise<boolean> =>
     s.once('error', () => done(false));
   });
 
-const isFree = async (port: number): Promise<boolean> => !(await answers(port)) && (await tryBind(port)) !== null;
+export const isFree = async (port: number): Promise<boolean> => !(await answers(port)) && (await tryBind(port)) !== null;
 
 async function otherPort(): Promise<number | null> {
   for (let port = DEFAULT_PORT; port < DEFAULT_PORT + 20; port++) if (await isFree(port)) return port;
@@ -77,19 +81,19 @@ async function markOf(pid: number): Promise<string | null> {
   const [cmd, args] = process.platform === 'win32'
     ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { "$($p.CreationDate.ToFileTimeUtc()) $($p.CommandLine)" }`]]
     : ['/bin/ps', ['-ww', '-o', 'lstart=,command=', '-p', String(pid)]];
-  return new Promise((resolve) => execFile(cmd, args, { timeout: 15_000, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } }, (e, out) => resolve(e ? null : out.trim() || null)));
+  return new Promise((resolve) => execFile(cmd, args, { timeout: 15_000, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }, (e, out) => resolve(e ? null : out.trim() || null)));
 }
 
 const ours = async (r: ApiRecord): Promise<boolean> => (await markOf(r.pid)) === r.mark;
 
-function taken(port: number): string {
-  const next = port < 65000 ? port + 1 : 8788;
+export async function taken(port: number): Promise<string> {
+  const next = (await otherPort()) ?? 18787;
   return `Port ${port}${port === fixedPort() ? ', set by LMX_API_PORT,' : ''} is in use by another program. Pick another one, for example: lmx launch --port ${next}, or for good: lmx settings set localApiPort ${next}`;
 }
 
 function explain(said: string, port: number): string {
   if (!/^cannot bind/.test(said)) return said;
-  if (/os error (98|48|10048)\b/.test(said)) return taken(port);
+  if (/os error (98|48|10048)\b/.test(said)) return `Port ${port} is in use by another program. Pick another one with lmx launch --port N`;
   if (/os error (13|10013)\b/.test(said)) return `LocalMaxxer may not use port ${port}. Pick another one, for example: lmx launch --port 8788`;
   return said;
 }
@@ -98,6 +102,8 @@ function explain(said: string, port: number): string {
 export class ApiServer extends EventEmitter {
   private child: ChildProcess | null = null;
   private record: ApiRecord | null = null;
+  /** The process of `record` if it was started here, which needs no guess whether it is still the same. */
+  private born: ChildProcess | null = null;
   private options: ApiOptions | null = null;
   private closed: Promise<void> = Promise.resolve();
   private stopped: Promise<void> = Promise.resolve();
@@ -143,7 +149,11 @@ export class ApiServer extends EventEmitter {
     const free = await isFree(options.port);
     if (run !== this.run) return;
     const fixed = fixedPort();
-    if (!free && (!options.move || fixed !== null)) return this.set('error', taken(options.port));
+    if (!free && (!options.move || fixed !== null)) {
+      const why = await taken(options.port);
+      if (run === this.run) this.set('error', why);
+      return;
+    }
     const port = free ? options.port : await otherPort();
     if (run !== this.run) return;
     if (port === null) return this.set('error', 'No free port was found.');
@@ -154,8 +164,8 @@ export class ApiServer extends EventEmitter {
     } else if (options.move && fixed === null && port !== DEFAULT_PORT) this.note = `The API runs on port ${port}, saved in the app settings.`;
     options = this.options = { ...options, port };
     if (options.move && fixed === null && port !== expected) this.emit('port', port);
-    const { model, context, idleMins } = options;
-    const args = ['api', '--port', String(port), ...(model ? ['--model', model] : []), ...(context ? ['--context', String(context)] : []), ...(idleMins !== undefined ? ['--idle-mins', String(idleMins)] : [])];
+    const { model, variant, context, idleMins } = options;
+    const args = ['api', '--port', String(port), ...(model ? ['--model', model] : []), ...(model && variant ? ['--variant', variant] : []), ...(context ? ['--context', String(context)] : []), ...(idleMins !== undefined ? ['--idle-mins', String(idleMins)] : [])];
     const full: NodeJS.ProcessEnv = { ...process.env, ...env };
     delete full.ELECTRON_RUN_AS_NODE;
     if (alone) return this.startAlone(exe, args, full, run, options);
@@ -232,6 +242,7 @@ export class ApiServer extends EventEmitter {
       return this.forget(record);
     }
     this.record = record;
+    this.born = child;
     const began = Date.now();
     for (;;) {
       const said = this.said();
@@ -272,6 +283,7 @@ export class ApiServer extends EventEmitter {
     if (run !== this.run) return;
     this.run += 1;
     this.record = null;
+    this.born = null;
     this.set('error', why);
   }
 
@@ -307,7 +319,7 @@ export class ApiServer extends EventEmitter {
     }
     this.record = r;
     this.note = null;
-    this.options = { port: r.port, model: r.model, context: r.context, idleMins: r.idleMins };
+    this.options = { port: r.port, model: r.model, variant: r.variant, context: r.context, idleMins: r.idleMins, auto: r.auto };
     this.set('on');
     this.watch(run);
     return true;
@@ -332,17 +344,18 @@ export class ApiServer extends EventEmitter {
     if (!this.record) return this.stop();
     this.run += 1;
     this.record = null;
+    this.born = null;
     this.options = null;
     this.now = { state: 'off', error: null };
     if (this.watching) clearInterval(this.watching);
     return Promise.resolve();
   }
 
-  private async stopRecord(r: ApiRecord): Promise<void> {
+  private async stopRecord(r: ApiRecord, born: ChildProcess | null): Promise<void> {
     const began = Date.now();
     let sent = 0;
     while (Date.now() < began + 5000) {
-      if (!(await ours(r))) return this.forget(r);
+      if (born ? born.exitCode !== null || born.signalCode !== null : !(await ours(r))) return this.forget(r);
       if (!sent || (sent === 1 && Date.now() > began + 3000)) {
         try {
           process.kill(r.pid, sent ? 'SIGKILL' : 'SIGTERM');
@@ -359,13 +372,15 @@ export class ApiServer extends EventEmitter {
     this.run += 1;
     const child = this.child;
     const record = this.record;
+    const born = this.born;
     this.child = null;
     this.record = null;
+    this.born = null;
     this.options = null;
     this.note = null;
     if (this.watching) clearInterval(this.watching);
     if (this.now.state !== 'off') this.set('off');
-    if (record) return (this.stopped = this.stopRecord(record));
+    if (record) return (this.stopped = this.stopRecord(record, born));
     if (!child) return this.stopped;
     child.kill();
     const hard = setTimeout(() => child.kill('SIGKILL'), 3000);

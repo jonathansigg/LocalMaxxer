@@ -3,12 +3,12 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ApiServer, urlOf } from './apiServer';
+import { ApiOptions, ApiServer, isFree, taken, urlOf } from './apiServer';
 import type { ApiState, ControlLink, LaunchOptions, ModelRow, OpName, Ops, Progress, SettingInfo, StatusInfo } from './controlTypes';
 import { DlState, Downloads, VARIANTS, VariantSpec } from './downloads';
 import { KNOWN_BUILDS } from './knownBuilds';
 import { LocalModel, LocalModels, officialBuilds } from './localModels';
-import { SettingSpec, Settings, SettingsStore, appVersion, defaultModelsDir, defaultWorkspace, enginePath, isPackaged, parseSetting, specOf, userDataDir } from './settings';
+import { SettingSpec, Settings, SettingsStore, appVersion, defaultModelsDir, defaultWorkspace, enginePath, fixedPort, isPackaged, parseSetting, specOf, userDataDir } from './settings';
 
 export interface Core {
   dir: () => string;
@@ -54,7 +54,7 @@ export interface Hooks {
   tell: (msg: Record<string, unknown>) => void;
 }
 
-type Exclusive = <T>(change: () => Promise<T>) => Promise<T>;
+type Exclusive = <T>(change: () => Promise<T>, signal: AbortSignal) => Promise<T>;
 type Run = { progress: (p: Progress) => void; signal: AbortSignal };
 
 const IMAGE = 'qwen-image-2.1-turbo';
@@ -76,24 +76,25 @@ function isDir(p: string): boolean {
 
 export class Control {
   private ended = false;
+  private turn = 0;
 
   constructor(private core: Core, private hooks: Hooks, private exclusive: Exclusive = (change) => change()) {}
 
   private ops: { [K in OpName]: (args: Ops[K]['args'], run: Run) => Promise<Ops[K]['result']> } = {
     status: () => this.status(),
     'settings.list': async () => this.list(),
-    'settings.set': (a) => this.set(a.key, a.value),
-    'settings.reset': (a) => this.set(a.key, undefined),
+    'settings.set': (a, run) => this.set(a.key, a.value, run.signal),
+    'settings.reset': (a, run) => this.set(a.key, undefined, run.signal),
     'models.list': () => this.models(),
-    'models.use': (a) => this.use(a.model, a.variant),
-    'models.remove': (a) => this.remove(a.model, a.variant),
-    'models.rename': (a) => this.rename(a.model, a.name),
+    'models.use': (a, run) => this.use(a.model, a.variant, run.signal),
+    'models.remove': (a, run) => this.remove(a.model, a.variant, run.signal),
+    'models.rename': (a, run) => this.rename(a.model, a.name, run.signal),
     'models.import': (a, run) => this.import(a.path, a.name, run),
-    'download.start': (a) => this.download(a.model, a.variant),
+    'download.start': (a, run) => this.download(a.model, a.variant, run.signal),
     'download.state': (a) => this.core.downloads.peek(this.variant(a.model, a.variant)),
-    'download.pause': (a) => this.pause(a.model, a.variant),
+    'download.pause': (a, run) => this.pause(a.model, a.variant, run.signal),
     'api.start': (a, run) => this.startApi(a, run.signal),
-    'api.stop': () => this.stopApi(),
+    'api.stop': (_, run) => this.stopApi(run.signal),
   };
 
   async run<K extends OpName>(op: K, args: Ops[K]['args'], progress: (p: Progress) => void = () => {}, signal: AbortSignal = new AbortController().signal): Promise<Ops[K]['result']> {
@@ -105,6 +106,21 @@ export class Control {
   /** Nothing may start again, because everything is about to be erased. */
   end(): void {
     this.ended = true;
+  }
+
+  /** What the app does once the files are its own: it takes over or starts the API and goes on with the downloads. */
+  async begin(): Promise<void> {
+    const { api, downloads } = this.core;
+    const up = api.adopt().then((there) => (there ? undefined : this.restartApi()));
+    await downloads.resume();
+    const items = await downloads.list();
+    for (const it of items) {
+      const extra = downloads.drafter(it.model);
+      if (!extra || it.variant === extra || it.status !== 'done') continue;
+      const t = items.find((x) => x.model === it.model && x.variant === extra);
+      if (!t || (t.status !== 'done' && t.status !== 'downloading')) void downloads.start(it.model, extra);
+    }
+    await up;
   }
 
   private async status(): Promise<StatusInfo> {
@@ -123,26 +139,27 @@ export class Control {
     const now = api.running;
     if (!now && !this.hooks.app) {
       const alone = await api.find();
-      if (alone) return { state: 'on', error: null, url: urlOf(alone.port), note: null, port: alone.port, owner: 'lmx', model: alone.model ?? null };
+      if (alone) return { state: 'on', error: null, url: urlOf(alone.port), note: null, port: alone.port, owner: 'lmx', model: alone.model ?? null, variant: alone.variant ?? null, context: alone.context ?? null };
     }
-    return { ...api.status, port: now?.options.port ?? settings.apiPort(), owner: now ? (now.alone ? 'lmx' : 'app') : null, model: now?.options.model ?? null };
+    return { ...api.status, port: now?.options.port ?? settings.apiPort(), owner: now ? (now.alone ? 'lmx' : 'app') : null, model: now?.options.model ?? null, variant: now?.options.variant ?? null, context: now?.options.context ?? null };
   }
 
   private list(): SettingInfo[] {
     return this.core.settings.all();
   }
 
-  private async set(key: string, value: unknown): Promise<SettingInfo> {
+  private async set(key: string, value: unknown, signal: AbortSignal): Promise<SettingInfo> {
     const spec = specOf(key);
     if (!spec) throw new Error(/^variant\./.test(key) ? 'Choose the version of a model with: lmx models use' : `There is no setting called "${key}".`);
+    if (spec.readOnly) throw new Error(`${key} can only be changed in the app: open LocalMaxxer and choose the folder in its settings.`);
     const next = value === undefined ? undefined : parseSetting(spec, value);
-    if (key === 'model' && typeof next === 'string') await this.use(next);
+    if (key === 'model' && typeof next === 'string') await this.use(next, undefined, signal);
     else {
       await this.exclusive(async () => {
         await this.apply(spec, next, false);
         const s = await this.core.api.settled();
         if (s.state === 'error' && ['localApi', 'localApiPort', 'modelsDir', 'maxSpeed'].includes(key)) throw new Error(`${key} was changed, but the API could not start. ${s.error ?? ''}`.trim());
-      });
+      }, signal);
     }
     return this.core.settings.info(key);
   }
@@ -168,9 +185,13 @@ export class Control {
       this.hooks.restartEngine();
       return this.restartApi();
     }
+    const port = spec.key === 'localApiPort' ? fixedPort() ?? (next as number) : null;
+    const now = api.running;
+    const move = port !== null && (now ? !now.alone && now.options.port !== port : this.hooks.app && settings.get('localApi') === true);
+    if (move && fixedPort() === null && !(await isFree(port))) throw new Error(`localApiPort was not changed. ${await taken(port)}`);
     save();
     this.tellSettings();
-    if (spec.key === 'localApiPort' && api.running && !api.running.alone && api.running.options.port !== settings.apiPort()) await this.restartApi(settings.apiPort());
+    if (move) await this.restartApi(port);
   }
 
   /** Changes preferences here and in the window. */
@@ -222,7 +243,7 @@ export class Control {
     return hit;
   }
 
-  private async use(model: string, variant?: string): Promise<ModelRow> {
+  private async use(model: string, variant: string | undefined, signal: AbortSignal): Promise<ModelRow> {
     await this.exclusive(async () => {
       const { settings, downloads, localModels } = this.core;
       if (imported(model)) {
@@ -240,13 +261,13 @@ export class Control {
       const now = model === 'whisper' ? settings.get('voice') : settings.prefs()[`variant.${model}`];
       const pick = ready.find((v) => v.id === now) ?? ready[0];
       this.setPrefs(model === 'whisper' ? { voice: pick.id } : { model, [`variant.${model}`]: pick.id });
-    });
+    }, signal);
     return (await this.models()).find((r) => r.model === model && r.active)!;
   }
 
-  private async rename(model: string, name: string): Promise<null> {
+  private async rename(model: string, name: string, signal: AbortSignal): Promise<null> {
     if (!imported(model)) throw new Error('Only models that you imported can be renamed.');
-    await this.exclusive(async () => must(this.core.localModels.rename(model, name)));
+    await this.exclusive(async () => must(this.core.localModels.rename(model, name)), signal);
     this.hooks.tell({ type: 'models_changed' });
     return null;
   }
@@ -272,14 +293,14 @@ export class Control {
     if (!details.canAdd) throw new Error(details.message || 'This model cannot be imported.');
     const busy = details.existing ? this.hooks.busy() : null;
     if (busy) throw new Error(busy);
-    const r = await this.exclusive(() => localModels.add(pick.token, name ?? details.existing?.name ?? details.name, (id) => this.hooks.unload(id)));
+    const r = await this.exclusive(() => localModels.add(pick.token, name ?? details.existing?.name ?? details.name, (id) => this.hooks.unload(id)), run.signal);
     if (!r.ok) throw new Error(r.error);
     this.hooks.tell({ type: 'models_changed' });
     return r.model;
   }
 
-  private async remove(model: string, variant?: string): Promise<null> {
-    await this.exclusive(async () => {
+  private async remove(model: string, variant: string | undefined, signal: AbortSignal): Promise<Ops['models.remove']['result']> {
+    return this.exclusive(async () => {
       const { downloads, localModels } = this.core;
       if (imported(model)) {
         if (!localModels.find(model)) throw new Error(`There is no model called "${model}". See: lmx models list`);
@@ -289,7 +310,7 @@ export class Control {
         must(await localModels.remove(model));
         if (this.core.settings.get('model') === model) this.core.settings.patch({ prefs: { model: null } });
         this.hooks.tell({ type: 'models_changed', removed: model });
-        return;
+        return null;
       }
       const all = variant === undefined ? this.known(model) : [this.variant(model, variant)];
       const states = await Promise.all(all.map((v) => downloads.peek(v)));
@@ -298,62 +319,97 @@ export class Control {
       if (there.length > 1) throw new Error(`Several versions of "${model}" are on this computer: ${there.map((v) => v.id).join(', ')}. Say which one to remove.`);
       const busy = this.hooks.busy();
       if (busy) throw new Error(busy);
-      const s = await this.removeFiles(model, there[0].id);
+      signal.throwIfAborted();
+      const { state: s, note } = await this.removeFiles(model, there[0].id);
       if (s?.status === 'error') throw new Error(s.error ?? 'Some files could not be deleted.');
       const again = await this.core.api.settled();
       if (again.state === 'error' && !this.hooks.app) throw new Error(`The model was removed, but the API could not start again. ${again.error ?? ''}`.trim());
-    });
-    return null;
+      return note ? { note } : null;
+    }, signal);
   }
 
-  /** Frees the files, deletes them and starts the API again if it ran. */
-  async removeFiles(model: string, variant: string): Promise<DlState | null> {
-    const { api, downloads } = this.core;
+  /** Frees the files, deletes them and starts the API again if it ran and still has a model to serve. */
+  async removeFiles(model: string, variant: string): Promise<{ state: DlState | null; note: string | null }> {
+    const { api, downloads, settings } = this.core;
     if (!this.hooks.app) await api.adopt();
     const was = api.running;
+    this.turn += 1;
     const freed = this.hooks.unload();
     await api.stop();
     await freed;
+    let state: DlState | null = null;
+    let note: string | null = null;
     try {
-      return await downloads.remove(model, variant);
+      state = await downloads.remove(model, variant);
     } finally {
-      await this.restartApi(undefined, was);
+      const served = was && ((was.options.auto === 'model' ? undefined : was.options.model) ?? process.env.LMX_API_MODEL);
+      if (served === model && !(await this.versions(model)).length) {
+        note = `The local API served ${model}, so it is off now. Start it with another model: lmx launch`;
+        if (this.hooks.app) settings.patch({ localApi: false });
+        api.emit('status', api.status);
+      } else await this.restartApi(undefined, was);
     }
+    return { state, note };
   }
 
   /** Starts a download and the parts that belong to it. */
-  async fetch(model: string, variant: string): Promise<void> {
+  async fetch(model: string, variant: string, signal?: AbortSignal): Promise<void> {
     const { downloads } = this.core;
     const v = this.variant(model, variant);
     const extra = isImage(v) ? downloads.all().filter((x) => x.model === IMAGE && !isImage(x)).map((x) => x.id) : [downloads.drafter(model)];
+    signal?.throwIfAborted();
     await Promise.all([variant, ...extra.filter((x): x is string => !!x && x !== variant)].map((id) => downloads.start(model, id)));
   }
 
-  private async download(model: string, variant: string): Promise<DlState> {
+  private async download(model: string, variant: string, signal: AbortSignal): Promise<DlState> {
     const v = this.variant(model, variant);
     return this.exclusive(async () => {
       const { downloads } = this.core;
-      await this.fetch(model, variant);
+      await this.fetch(model, variant, signal);
       if (!this.hooks.app) await Promise.all(downloads.all().filter((x) => x.model === model).map((x) => downloads.reported(model, x.id, 5000)));
       const s = await downloads.peek(v);
       if (s.status === 'error') throw new Error(s.error ?? 'The download could not start.');
       return s;
-    });
+    }, signal);
   }
 
-  private async pause(model: string, variant: string): Promise<null> {
+  private async pause(model: string, variant: string, signal: AbortSignal): Promise<null> {
     this.variant(model, variant);
     await this.exclusive(async () => {
       if (!(await this.core.downloads.halt(model, variant))) throw new Error(`"${model}" (${variant}) is not being downloaded.`);
-    });
+    }, signal);
     return null;
+  }
+
+  /** The downloaded versions of a chat model. */
+  private async versions(model: string): Promise<string[]> {
+    const { downloads } = this.core;
+    const all = downloads.all().filter((v) => v.model === model && kindOf(v) === 'chat');
+    const states = await Promise.all(all.map((v) => downloads.peek(v)));
+    return all.filter((_, i) => states[i].status === 'done').map((v) => v.id);
+  }
+
+  /** Fills in the model and version chosen in the settings where nothing was asked for. */
+  private async chosen(asked: ApiOptions): Promise<ApiOptions> {
+    const { auto, model, variant, ...rest } = asked;
+    const { LMX_API_MODEL, LMX_API_VARIANT } = process.env;
+    const want = { ...rest, ...(model && auto !== 'model' ? { model } : {}) };
+    const id = want.model ?? (LMX_API_MODEL || this.core.settings.get('model'));
+    if (typeof id !== 'string' || imported(id)) return want;
+    const there = await this.versions(id);
+    if (variant && !auto && there.includes(variant)) return { ...want, variant };
+    if (LMX_API_VARIANT && (!LMX_API_MODEL || LMX_API_MODEL === id)) return want;
+    const pref = this.core.settings.prefs()[`variant.${id}`] as string | undefined;
+    return pref && there.includes(pref) ? { ...want, model: id, variant: pref, auto: want.model ? 'variant' : 'model' } : want;
   }
 
   /** Starts the API again with the same options, or for the first time if the setting says so. */
   async restartApi(port?: number, was = this.core.api.running): Promise<void> {
     const { api, settings } = this.core;
     if (this.ended || (!was && !(this.hooks.app && settings.get('localApi')))) return;
-    const options = was?.options ?? { port: settings.apiPort(), move: true };
+    const turn = ++this.turn;
+    const options = await this.chosen(was?.options ?? { port: settings.apiPort(), move: true });
+    if (this.ended || turn !== this.turn) return;
     await api.start(this.hooks.engine(), engineEnv(settings), port ? { ...options, port, move: false } : options, was?.alone ?? false);
   }
 
@@ -363,10 +419,14 @@ export class Control {
     settings.patch({ localApi: on });
     if (!this.hooks.app) return;
     if (on && !(await api.adopt())) await this.restartApi();
-    if (!on) await api.stop();
+    if (!on) {
+      this.turn += 1;
+      await api.stop();
+    }
   }
 
   private async startApi(want: LaunchOptions, signal: AbortSignal): Promise<ApiState> {
+    if (want.variant !== undefined && want.model === undefined) throw new Error('Say which model the version belongs to.');
     return this.exclusive(async () => {
       const { api, settings } = this.core;
       await api.adopt();
@@ -374,18 +434,22 @@ export class Control {
         await api.settled();
         const now = api.running;
         if (now) {
-          const other = (['port', 'model', 'context', 'idleMins'] as const).filter((k) => want[k] !== undefined && want[k] !== now.options[k]);
+          const other = (['port', 'model', 'variant', 'context', 'idleMins'] as const).filter((k) => want[k] !== undefined && want[k] !== now.options[k]);
           if (!other.length) return this.apiState();
-          const names = { port: 'port', model: 'model', context: 'context size', idleMins: 'idle time' };
+          const names = { port: 'port', model: 'model', variant: 'version', context: 'context size', idleMins: 'idle time' };
           throw new Error(`The API already runs at ${api.status.url} with another ${other.map((k) => names[k]).join(' and ')}. Stop it first with: lmx launch --stop`);
         }
       }
-      if (want.model !== undefined) await this.servable(want.model);
+      if (want.model !== undefined) await this.servable(want.model, want.variant);
+      const options = await this.chosen({ ...want, port: want.port ?? settings.apiPort() });
+      signal.throwIfAborted();
+      this.turn += 1;
       const stop = () => void api.stop();
       signal.addEventListener('abort', stop);
       try {
-        await api.start(this.hooks.engine(), engineEnv(settings), { ...want, port: want.port ?? settings.apiPort() }, !this.hooks.app);
+        await api.start(this.hooks.engine(), engineEnv(settings), options, !this.hooks.app);
         const s = await api.settled();
+        if (signal.aborted) await api.stop();
         signal.throwIfAborted();
         if (s.state !== 'on') throw new Error(s.error ?? 'The API was turned off while it started.');
       } finally {
@@ -396,25 +460,26 @@ export class Control {
         api.emit('status', api.status);
       }
       return this.apiState();
-    });
+    }, signal);
   }
 
-  private async servable(model: string): Promise<void> {
+  private async servable(model: string, variant?: string): Promise<void> {
     if (imported(model)) throw new Error('The API cannot use models that you imported yet. Pick one from: lmx models list');
-    const states = await Promise.all(this.known(model).filter((v) => kindOf(v) === 'chat').map((v) => this.core.downloads.peek(v)));
-    if (!states.length) throw new Error(`"${model}" is not a chat model.`);
-    if (!states.some((s) => s.status === 'done')) throw new Error(`"${model}" is not downloaded yet. Get it with: lmx models download ${model}`);
+    if (!(variant === undefined ? this.known(model) : [this.variant(model, variant)]).some((v) => kindOf(v) === 'chat')) throw new Error(`"${model}"${variant ? ` (${variant})` : ''} is not a chat model.`);
+    const there = await this.versions(model);
+    if (variant === undefined ? !there.length : !there.includes(variant)) throw new Error(`"${model}"${variant ? ` (${variant})` : ''} is not downloaded yet. Get it with: lmx models download ${model}${variant ? ` ${variant}` : ''}`);
   }
 
-  private async stopApi(): Promise<ApiState> {
+  private async stopApi(signal: AbortSignal): Promise<ApiState> {
     return this.exclusive(async () => {
       const { api, settings } = this.core;
       await api.adopt();
       if (this.hooks.app && settings.get('localApi')) settings.patch({ localApi: false });
+      this.turn += 1;
       await api.stop();
       if (await api.find()) throw new Error('The API server did not stop.');
       return this.apiState();
-    });
+    }, signal);
   }
 }
 
@@ -432,7 +497,7 @@ const SHAPES: { [K in OpName]: Record<string, [Kind, boolean]> } = {
   'download.start': { model: ['string', true], variant: ['string', true] },
   'download.state': { model: ['string', true], variant: ['string', true] },
   'download.pause': { model: ['string', true], variant: ['string', true] },
-  'api.start': { port: ['number', false], model: ['string', false], context: ['number', false], idleMins: ['number', false] },
+  'api.start': { port: ['number', false], model: ['string', false], variant: ['string', false], context: ['number', false], idleMins: ['number', false] },
   'api.stop': {},
 };
 const LIMITS: Record<string, [number, number, string]> = { port: [1, 65535, 'The port'], context: [2048, 1 << 20, 'The context size'], idleMins: [0, 100_000, 'The idle time in minutes'] };
@@ -474,10 +539,16 @@ export function controlPath(dir: string): string {
 
 function readyFolder(sock: string, dir: string): void {
   if (process.platform === 'win32') return;
+  fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
+  mustBePrivate(sock, dir);
+}
+
+/** The folder for a long path is in a place where others can write, so they could have made it. */
+function mustBePrivate(sock: string, dir: string): void {
   const folder = path.dirname(sock);
-  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  if (folder === path.resolve(dir)) return;
-  const st = fs.lstatSync(folder);
+  if (process.platform === 'win32' || folder === path.resolve(dir)) return;
+  const st = fs.lstatSync(folder, { throwIfNoEntry: false });
+  if (!st) return;
   if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o077) !== 0) throw new Error(`${folder} is not a private folder of yours, so it cannot be used.`);
 }
 
@@ -656,11 +727,12 @@ async function sweep(sock: string): Promise<void> {
 }
 
 /** Becomes the owner. Returns the socket of the app instead if `lmx` asks and the app runs, and null when the wait is over. */
-async function own(dir: string, app: boolean, waitMs: number): Promise<Owner | net.Socket | null> {
+async function own(dir: string, app: boolean, waitMs: number, signal?: AbortSignal): Promise<Owner | net.Socket | null> {
   const sock = controlPath(dir);
   readyFolder(sock, dir);
   const until = Date.now() + waitMs;
   for (;;) {
+    signal?.throwIfAborted();
     const owner = await Owner.listen(sock, app);
     if (owner) return owner;
     const seen = await look(sock);
@@ -677,6 +749,7 @@ export class ControlHost {
   private owner: Owner | null = null;
   private control: Control | null = null;
   private ended = false;
+  private unshared = false;
 
   constructor(private dir: () => string, private late: () => void) {}
 
@@ -689,6 +762,7 @@ export class ControlHost {
         void this.retry();
       }
     } catch (e) {
+      this.unshared = true;
       console.warn(`lmx cannot reach this window: ${(e as Error).message}`);
     }
     if (this.ended) this.close();
@@ -705,13 +779,16 @@ export class ControlHost {
       if (this.ended) return got.close();
       this.owner = got;
       this.late();
-      if (this.control) got.answer(this.control);
+      if (this.control) void this.serve(this.control);
     }
   }
 
-  serve(control: Control): void {
+  /** Answers `lmx` and lets the app begin, now or as soon as the files are its own. */
+  async serve(control: Control): Promise<void> {
     this.control = control;
+    if (!this.owner && !this.unshared) return;
     this.owner?.answer(control);
+    await control.begin().catch((e: unknown) => console.warn((e as Error).message));
   }
 
   close(): void {
@@ -784,7 +861,7 @@ class Link implements ControlLink {
     const packaged = isPackaged();
     this.core = createCore(userDataDir, packaged);
     const hooks: Hooks = { app: false, engine: () => enginePath(packaged), busy: () => null, unload: async () => {}, restartEngine: () => {}, tell: () => {} };
-    this.control = new Control(this.core, hooks, (change) => this.alone(change));
+    this.control = new Control(this.core, hooks, (change, signal) => this.alone(change, signal));
   }
 
   get app(): boolean {
@@ -795,7 +872,9 @@ class Link implements ControlLink {
     if (this.app) return this.remote;
     this.remote = null;
     for (let i = 0; i < 20; i++) {
-      const seen = await look(controlPath(userDataDir()));
+      const sock = controlPath(userDataDir());
+      mustBePrivate(sock, userDataDir());
+      const seen = await look(sock);
       if (seen.kind === 'app') return (this.remote = new Remote(seen.socket));
       if ('socket' in seen) seen.socket.destroy();
       if (seen.kind === 'silent') throw new Error('LocalMaxxer is running but does not answer. Try again, or restart it.');
@@ -810,11 +889,12 @@ class Link implements ControlLink {
     this.core.downloads.reload();
   }
 
-  private async alone<T>(change: () => Promise<T>): Promise<T> {
-    const got = await own(userDataDir(), false, this.waitMs);
+  private async alone<T>(change: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    const got = await own(userDataDir(), false, this.waitMs, signal);
     if (!got) throw new Error('Another lmx command is changing LocalMaxxer right now. Try again in a moment.');
     if (!(got instanceof Owner)) throw new AppRuns(got);
     try {
+      signal.throwIfAborted();
       this.refresh();
       return await change();
     } finally {

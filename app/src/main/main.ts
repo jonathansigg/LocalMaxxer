@@ -104,8 +104,6 @@ const host = new ControlHost(userData, () => {
   downloads.reload();
   control.tellSettings();
   toUI({ type: 'prefs', values: settings.prefs() });
-  void apiServer.adopt();
-  void downloads.resume();
 });
 let loadedModel: string | null = null;
 let wantedModel: string | null = null;
@@ -884,7 +882,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
       const models = await apiModels(url).catch(() => null);
       if (!running()) return no('The local API stopped or restarted meanwhile. Try again.');
       if (!models) return no('The local API did not list its models. Try again.');
-      return addToOpencode(url, models);
+      return addToOpencode(url, models, undefined, apiServer.running?.options.context ?? 32768);
     });
 
     ipcMain.handle('lmx:chooseWorkspace', async (e) => {
@@ -1167,18 +1165,9 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
       return true;
     });
 
-    host.serve(control);
     startEngine();
-    void apiServer.adopt().then((there) => (there ? undefined : control.restartApi()));
     createWindow();
-    void downloads.resume().then(() => downloads.list()).then((items) => {
-      for (const it of items) {
-        const extra = downloads.drafter(it.model);
-        if (!extra || it.variant === extra || it.status !== 'done') continue;
-        const t = items.find((x) => x.model === it.model && x.variant === extra);
-        if (!t || (t.status !== 'done' && t.status !== 'downloading')) void downloads.start(it.model, extra);
-      }
-    }).catch(() => undefined);
+    void host.serve(control);
   });
 
   app.on('web-contents-created', (_e, contents) => {

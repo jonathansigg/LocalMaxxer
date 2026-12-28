@@ -40,8 +40,6 @@ process.on('message', async ({ id, what, value }) => {
 (async () => {
   const owned = await host.open(Number(process.env.APP_WAIT ?? 5000));
   core.settings.load();
-  host.serve(control);
-  await core.api.adopt();
-  await core.downloads.resume();
+  await host.serve(control);
   process.send({ ready: owned });
 })();

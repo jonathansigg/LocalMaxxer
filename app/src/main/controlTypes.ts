@@ -8,6 +8,8 @@ export interface SettingInfo {
   choices?: (string | number)[];
   min?: number;
   max?: number;
+  /** Shown by `lmx`, but only the app can change it. */
+  readOnly?: boolean;
   value: unknown;
   default: unknown;
   help: string;
@@ -31,6 +33,10 @@ export interface ApiState extends ApiStatus {
   port: number;
   owner: 'app' | 'lmx' | null;
   model: string | null;
+  /** The version of `model` it loads. Null when the engine chooses. */
+  variant: string | null;
+  /** Null when the engine uses its default. */
+  context: number | null;
 }
 
 export interface StatusInfo {
@@ -48,6 +54,8 @@ export interface StatusInfo {
 export interface LaunchOptions {
   port?: number;
   model?: string;
+  /** Needs `model`. Without it, the version chosen in the settings is used if it is downloaded. */
+  variant?: string;
   context?: number;
   idleMins?: number;
 }
@@ -60,7 +68,8 @@ export interface Ops {
   'settings.reset': { args: { key: string }; result: SettingInfo };
   'models.list': { args: Record<string, never>; result: ModelRow[] };
   'models.use': { args: { model: string; variant?: string }; result: ModelRow };
-  'models.remove': { args: { model: string; variant?: string }; result: null };
+  /** `note` says that the API is off now, because it served the removed model. */
+  'models.remove': { args: { model: string; variant?: string }; result: { note: string } | null };
   'models.rename': { args: { model: string; name: string }; result: null };
   'models.import': { args: { path: string; name?: string }; result: LocalModel };
   'download.start': { args: { model: string; variant: string }; result: DlState };

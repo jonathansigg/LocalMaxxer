@@ -7,7 +7,7 @@ import { doctor, system } from './cliDoctor';
 import { download, progressText } from './cliDownload';
 import { cancellable, clean, Deps, Failure, Interrupted, paint, sentence, size, table, UsageError } from './cliIo';
 import { apiLines, launch } from './cliLaunch';
-import { appVersion, enginePath } from './settings';
+import { appVersion, enginePath, parseSetting, specOf } from './settings';
 
 export interface Ctx {
   d: Deps;
@@ -105,8 +105,8 @@ const MODELS: Record<string, (c: Ctx, args: string[]) => Promise<number>> = {
         return 1;
       }
     }
-    await (await c.link()).run('models.remove', named(row.model, row.variant));
-    c.show(null, () => [`Removed ${what}.`]);
+    const done = await (await c.link()).run('models.remove', named(row.model, row.variant));
+    c.show(done, () => [`Removed ${what}.`, ...(done ? [clean(done.note)] : [])]);
     return 0;
   },
   async import(c, args) {
@@ -114,11 +114,15 @@ const MODELS: Record<string, (c: Ctx, args: string[]) => Promise<number>> = {
     const name = typeof c.flags.name === 'string' ? { name: c.flags.name } : {};
     const link = await c.link();
     let last = '';
-    const m = await cancellable(c.d, (signal) =>
-      link.run('models.import', { path: path.resolve(c.d.cwd, args[0]), ...name }, (p) => {
-        const line = `${clean(p.text)}${p.total ? ` ${Math.floor(((p.done ?? 0) / p.total) * 10) * 10}%` : ''}`;
-        if (!c.json && line !== last) c.print((last = line));
-      }, signal),
+    const file = path.resolve(c.d.cwd, args[0]);
+    const m = await cancellable(
+      c.d,
+      (signal) =>
+        link.run('models.import', { path: file, ...name }, (p) => {
+          const line = `${clean(p.text)}${p.total ? ` ${Math.floor(((p.done ?? 0) / p.total) * 10) * 10}%` : ''}`;
+          if (!c.json && line !== last) c.print((last = line));
+        }, signal),
+      async () => ((await link.run('models.list', {})).some((r) => r.kind === 'imported' && r.path === file) ? `${clean(file)} is in your model list` : 'Nothing was imported'),
     );
     c.show(m, () => [`Imported ${clean(m.name)} as ${clean(m.id)}.`]);
     return 0;
@@ -137,22 +141,28 @@ const shown = (v: unknown): string => (v === null || v === undefined || v === ''
 async function findSetting(c: Ctx, key: string): Promise<SettingInfo> {
   const list = await (await c.link()).run('settings.list', {});
   const found = list.find((s) => s.key.toLowerCase() === key.toLowerCase());
-  if (!found) throw new Failure(unknownWord('setting', key, list.map((s) => s.key)));
+  if (!found) throw new UsageError(unknownWord('setting', key, list.map((s) => s.key)));
   return found;
 }
 
-/** The op checks and converts what was typed; only the shell's own shorthands are resolved here. */
+/** Only the shell's own shorthands are resolved here. A value the setting cannot take is wrong usage; the op checks the rest. */
 function typed(c: Ctx, s: SettingInfo, text: string): unknown {
-  if (s.type === 'path' && text !== '') return path.resolve(c.d.cwd, text);
-  if (s.key === 'context' && /^\d+[km]$/i.test(text)) return parseContext(text);
-  return text;
+  if (s.readOnly) return text;
+  const value = s.type === 'path' && text !== '' ? path.resolve(c.d.cwd, text) : s.key === 'context' && /^\d+[km]$/i.test(text) ? parseContext(text) : text;
+  const spec = specOf(s.key);
+  try {
+    if (spec) parseSetting(spec, value);
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  return value;
 }
 
 const SETTINGS: Record<string, (c: Ctx, args: string[]) => Promise<number>> = {
   async list(c, args) {
     if (args.length) throw new UsageError('Usage: lmx settings list');
     const list = await (await c.link()).run('settings.list', {});
-    c.show(list, () => table([['KEY', 'VALUE', 'ABOUT'], ...list.map((s) => [clean(s.key), shown(s.value), clean(s.help) + (s.choices ? ` (${s.choices.map(clean).join(', ')})` : '')])]));
+    c.show(list, () => table([['KEY', 'VALUE', 'ABOUT'], ...list.map((s) => [clean(s.key), shown(s.value), clean(s.help) + (s.choices ? ` (${s.choices.map(clean).join(', ')})` : '') + (s.readOnly ? ' [read-only, change it in the app]' : '')])]));
     return 0;
   },
   async get(c, args) {
@@ -164,7 +174,10 @@ const SETTINGS: Record<string, (c: Ctx, args: string[]) => Promise<number>> = {
   async set(c, args) {
     if (args.length !== 2) throw new UsageError('Usage: lmx settings set KEY VALUE');
     const found = await findSetting(c, args[0]);
-    const s = await (await c.link()).run('settings.set', { key: found.key, value: typed(c, found, args[1]) });
+    const value = typed(c, found, args[1]);
+    const s = await (await c.link()).run('settings.set', { key: found.key, value }).catch((e: Error) => {
+      throw /^There is no (folder|model) /.test(e.message) ? new UsageError(e.message) : e;
+    });
     c.show(s, () => [`${clean(s.key)} = ${shown(s.value)}`]);
     return 0;
   },
@@ -185,15 +198,16 @@ const group = (subs: Record<string, (c: Ctx, args: string[]) => Promise<number>>
 
 const COMMANDS: Record<string, Command> = {
   launch: {
-    usage: ['launch [--model M] [--context SIZE] [--port N] [--idle MIN] [--yes] [--no-tui] [--plan]', 'launch --status | --stop'],
+    usage: ['launch [--model M [--variant V]] [--context SIZE] [--port N] [--idle MIN] [--yes] [--no-tui] [--plan]', 'launch --status | --stop'],
     about: 'Start the local API with a chat model',
     more: [
       'Without options on a terminal it asks for the model, context size and port.',
       'With --yes, --no-tui or no terminal it asks nothing and uses the options and your settings.',
+      '--variant picks the version of the model, as lmx models shows it.',
       '--context takes 32k, 64k, 128k or a number. --idle unloads the model after that many minutes, 0 never.',
       '--yes also allows a download. --plan shows what would happen and changes nothing.',
     ],
-    flags: ['model', 'context', 'port', 'idle', 'yes', 'no-tui', 'plan', 'status', 'stop'],
+    flags: ['model', 'variant', 'context', 'port', 'idle', 'yes', 'no-tui', 'plan', 'status', 'stop'],
     run: (c) => {
       need(c, 0, 0, 'launch [options]');
       return launch(c);

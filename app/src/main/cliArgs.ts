@@ -1,7 +1,7 @@
 import type { ModelRow } from './controlTypes';
 import { clean, Failure, UsageError } from './cliIo';
 
-const VALUES = ['output', 'model', 'context', 'port', 'idle', 'name'];
+const VALUES = ['output', 'model', 'variant', 'context', 'port', 'idle', 'name'];
 const SWITCHES = ['yes', 'no-tui', 'plan', 'status', 'stop', 'write', 'check', 'background', 'help', 'version'];
 const SHORT: Record<string, string> = { '-h': '--help', '-V': '--version', '-y': '--yes' };
 

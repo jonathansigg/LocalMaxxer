@@ -6,7 +6,7 @@ import { cancellable, clean, Deps, Failure } from './cliIo';
 export interface Opencode {
   opencodeDir(env?: NodeJS.ProcessEnv, home?: string): string;
   apiModels(baseURL: string): Promise<string[]>;
-  addToOpencode(baseURL: string, downloaded: string[], dir?: string): { ok: boolean; changed: boolean; files: string[]; backups: string[]; message: string };
+  addToOpencode(baseURL: string, downloaded: string[], dir?: string, context?: number): { ok: boolean; changed: boolean; files: string[]; backups: string[]; message: string };
 }
 
 export function loadOpencode(): Opencode {
@@ -89,11 +89,12 @@ export async function connect(request: ConnectRequest, c: ConnectContext): Promi
     return check(c, baseURL, model);
   }
   const dir = opencode.opencodeDir(c.d.env);
-  const plan = [`Config folder  ${clean(dir)}`, `Address        ${baseURL}`, `Models         ${models.map(clean).join(', ') || 'none downloaded'}`];
+  const context = status.api.state === 'on' ? status.api.context ?? 32768 : undefined;
+  const plan = [`Config folder  ${clean(dir)}`, `Address        ${baseURL}`, `Models         ${models.map(clean).join(', ') || 'none downloaded'}`, `Context        ${context ? `${context} tokens` : 'the default'}`];
   const ask = !request.write && c.d.tty && !c.json;
   if (!request.write) {
     if (!ask) {
-      c.show({ configDir: dir, baseURL, models, written: false }, () => [...plan, `Nothing was written. To add LocalMaxxer to ${clean(path.join(dir, 'opencode.json'))}, run lmx connect opencode --write.`]);
+      c.show({ configDir: dir, baseURL, models, context: context ?? null, written: false }, () => [...plan, `Nothing was written. To add LocalMaxxer to ${clean(path.join(dir, 'opencode.json'))}, run lmx connect opencode --write.`]);
       return 0;
     }
     plan.forEach((l) => c.print(l));
@@ -102,7 +103,7 @@ export async function connect(request: ConnectRequest, c: ConnectContext): Promi
       return 0;
     }
   }
-  const result = opencode.addToOpencode(baseURL, models, dir);
+  const result = opencode.addToOpencode(baseURL, models, dir, context);
   if (!result.ok) throw new Failure(result.message);
   c.show(result, () => [clean(result.message)]);
   return 0;

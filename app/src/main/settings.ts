@@ -26,6 +26,8 @@ export interface SettingSpec {
   help: string;
   /** Kept under `prefs` and shared with the window. */
   pref?: boolean;
+  /** Only the app may change it. */
+  readOnly?: boolean;
   test?: (v: string) => boolean;
   rule?: string;
 }
@@ -41,7 +43,7 @@ export const SPECS: SettingSpec[] = [
   { key: 'localApiPort', type: 'number', min: 1, max: 65535, default: 8787, help: 'Port of the local API' },
   { key: 'agentBrowser', type: 'choice', choices: ['hidden', 'visible'], default: 'hidden', help: 'Whether the browser of the AI is shown' },
   { key: 'agentSearch', type: 'choice', choices: ['duckduckgo', 'bing', 'brave'], default: 'duckduckgo', help: 'Search engine the AI uses' },
-  { key: 'agentWorkspace', type: 'path', default: null, help: 'Folder the AI works in when a chat has none' },
+  { key: 'agentWorkspace', type: 'path', default: null, help: 'Folder the AI works in when a chat has none', readOnly: true },
   { key: 'model', type: 'string', default: null, help: 'Model for new answers', pref: true, test: (v) => MODEL_ID.test(v), rule: 'a model id' },
   { key: 'context', type: 'choice', choices: [4096, 8192, 16384, 32768, 65536, 98304, 131072, 196608, 262144, 393216, 524288, 786432, 1048576], default: 32768, help: 'How many tokens of a chat the model can see', pref: true },
   { key: 'idleMins', type: 'choice', choices: [0, 5, 15, 30, 60], default: 15, help: 'Minutes without use after which the model is unloaded; 0 is never', pref: true },
@@ -263,7 +265,7 @@ export class SettingsStore {
 
   info(key: string): SettingInfo {
     const s = specOf(key)!;
-    return { key, type: s.type, ...(s.choices ? { choices: s.choices } : {}), ...(s.min !== undefined ? { min: s.min, max: s.max } : {}), value: this.get(key), default: this.defaultOf(s), help: s.help };
+    return { key, type: s.type, ...(s.choices ? { choices: s.choices } : {}), ...(s.min !== undefined ? { min: s.min, max: s.max } : {}), ...(s.readOnly ? { readOnly: true } : {}), value: this.get(key), default: this.defaultOf(s), help: s.help };
   }
 
   all(): SettingInfo[] {

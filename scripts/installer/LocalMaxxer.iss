@@ -152,10 +152,23 @@ begin
     SetPath(True);
 end;
 
+{ An API that lmx started outlives the app and keeps the engine file open. Only this install's engine is stopped. }
+procedure StopEngine;
+var
+  Engine: String;
+  Code: Integer;
+begin
+  Engine := ExpandConstant('{app}\resources\engine\lmx-engine.exe');
+  StringChangeEx(Engine, '''', '''''', True);
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -Command "Get-Process lmx-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq ''' + Engine + ''' } | ForEach-Object { $_.Kill(); $_.WaitForExit(5000) }"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data, Models: String;
 begin
+  if CurUninstallStep = usUninstall then
+    StopEngine;
   if CurUninstallStep = usPostUninstall then
     SetPath(False);
   if CurUninstallStep = usPostUninstall then

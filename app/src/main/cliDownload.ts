@@ -1,6 +1,6 @@
 import type { DlState } from './downloads';
 import type { ControlLink } from './controlTypes';
-import { clean, Deps, Failure, Interrupted, size } from './cliIo';
+import { clean, Deps, Failure, Interrupted, sentence, size } from './cliIo';
 
 const ACTIVE: DlState['status'][] = ['downloading', 'checking', 'verifying', 'preparing'];
 export const running = (s: DlState): boolean => ACTIVE.includes(s.status);
@@ -46,12 +46,37 @@ export async function download(d: Deps, link: ControlLink, model: string, varian
   const started = link.run('download.start', { model, variant }, undefined, abort.signal);
   /** Parts such as the Turbo drafter download beside the version that was asked for. */
   const parts = async (): Promise<string[]> => (await link.run('models.list', {})).filter((r) => r.model === model && r.kind === 'part' && r.variant !== variant && ACTIVE.includes(r.status as DlState['status'])).map((r) => r.variant ?? '');
+  /** Says what the download and its parts are doing now, not what was asked for. */
   const pause = async (): Promise<never> => {
     line.end();
     await Promise.race([started.catch(() => null), d.sleep(3000)]);
-    let paused = false;
-    for (const v of [variant, ...(await parts())]) await link.run('download.pause', { model, variant: v }).then(() => (paused = true), () => {});
-    d.error(paused ? `Paused. Continue with: lmx models download ${clean(model)} ${clean(variant)}\n` : 'The download was not running.\n');
+    const all = [variant, ...(await parts())];
+    for (const v of all) await link.run('download.pause', { model, variant: v }).catch(() => {});
+    const states: DlState[] = [];
+    for (const v of all) {
+      let s = await link.watch(model, v);
+      for (let i = 0; running(s) && i < 10; i++) {
+        await d.sleep(300);
+        s = await link.watch(model, v);
+      }
+      states.push(s);
+    }
+    const [main, ...rest] = states;
+    const again = `lmx models download ${clean(model)} ${clean(variant)}`;
+    const left = rest.find((s) => s.status !== 'done');
+    d.error(
+      states.some(running)
+        ? `The download is still running. Pause it with: lmx models pause ${clean(model)} ${clean(variant)}\n`
+        : main.status === 'error'
+          ? `The download failed: ${sentence(main.error ?? 'no reason given')}\n`
+          : main.status === 'paused'
+            ? `Paused. Continue with: ${again}\n`
+            : main.status !== 'done'
+              ? `Stopped before anything was saved. Start again with: ${again}\n`
+              : left
+                ? `${clean(variant)} is downloaded, but its part ${clean(left.variant)} is not. Continue with: ${again}\n`
+                : 'The download had already finished.\n',
+    );
     throw new Interrupted();
   };
   const follow = async (v: string, s: DlState): Promise<DlState> => {

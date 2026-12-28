@@ -105,6 +105,7 @@ install_lmx() {
     warn "$bin/lmx is another program, so it was left alone. LocalMaxxer's lmx is: $lmx"
     return 0
   fi
+  rm -f "$bin/lmx"
   cp "$dir/lmx" "$bin/lmx"
   chmod 755 "$bin/lmx"
   lmx=lmx

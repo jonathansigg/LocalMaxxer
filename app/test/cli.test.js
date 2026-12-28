@@ -13,7 +13,7 @@ const ROWS = () => [
   row('local-1', null, { label: 'My\u001b[31m Model', kind: 'imported', status: 'done', done: 1e9, path: '/m/a.gguf' }),
 ];
 const state = (status, done = 0) => ({ model: 'qwen4-35b-a3b', variant: 'q8_0', label: 'Near-lossless 8-bit', note: '', status, done, total: 2e9, speed: 0, error: null, wait: null, room: null, dir: '/m', drafter: false });
-const API = { state: 'off', error: null, url: 'http://127.0.0.1:8787/v1', port: 8787, owner: null, model: null };
+const API = { note: null, variant: null, context: null, state: 'off', error: null, url: 'http://127.0.0.1:8787/v1', port: 8787, owner: null, model: null };
 const STATUS = () => ({ version: '1', app: false, modelsDir: '/m', userData: '/u', model: 'qwen4-35b-a3b', variant: 'q4_k_m', api: { ...API }, downloads: [state('paused', 1e9)] });
 const SETTINGS = [
   { key: 'maxSpeed', type: 'boolean', value: true, default: true, help: 'fast' },
@@ -33,7 +33,7 @@ function fake(over = {}) {
     'models.use': () => ROWS()[0],
     'download.start': () => state('downloading'),
     'download.pause': () => null,
-    'api.start': (a) => ({ ...API, state: 'on', owner: 'lmx', model: a.model, port: a.port ?? 8787, url: `http://127.0.0.1:${a.port ?? 8787}/v1` }),
+    'api.start': (a) => ({ ...API, state: 'on', owner: 'lmx', model: a.model, variant: a.variant ?? null, context: a.context ?? null, port: a.port ?? 8787, url: `http://127.0.0.1:${a.port ?? 8787}/v1` }),
     'api.stop': () => ({ ...API }),
     ...over.ops,
   };
@@ -148,10 +148,12 @@ test('names from files lose their control characters', async () => {
 test('settings set passes the text to the op and resolves paths and sizes', async () => {
   const value = async (argv) => (await run(argv)).calls.find((c) => c[0] === 'settings.set')[1].value;
   assert.equal(await value('settings set maxSpeed off'), 'off');
+  assert.equal((await run('settings set maxSpeed nope')).code, 2);
+  assert.equal((await run('settings set context 1000')).code, 2);
   assert.equal(await value('settings set context 64k'), 65536);
   assert.equal(await value('settings set modelsDir sub'), path.resolve('/work', 'sub'));
   const io = await run('settings get maxSpede');
-  assert.equal(io.code, 1);
+  assert.equal(io.code, 2);
   assert.match(io.err, /did you mean "maxSpeed"/);
 });
 
@@ -195,7 +197,8 @@ test('a download without a version lists the versions', async () => {
 
 test('Ctrl+C pauses a download and exits 130', async () => {
   let io;
-  io = fake({ watch: async () => (io.interrupt(), state('downloading')) });
+  let pressed = false;
+  io = fake({ watch: async () => (pressed ? state('paused', 5e8) : ((pressed = true), io.interrupt(), state('downloading'))) });
   assert.equal(await main(['models', 'download', 'qwen4-35b-a3b', 'q8_0'], io.deps), 130);
   assert.ok(ran(io).includes('download.pause'));
   assert.match(io.err, /lmx models download qwen4-35b-a3b q8_0/);
@@ -204,9 +207,10 @@ test('Ctrl+C pauses a download and exits 130', async () => {
 test('launch without a terminal asks nothing', async () => {
   let io = await run('launch --port 9001 --context 64k');
   assert.equal(io.code, 0, io.err);
-  assert.deepEqual(io.calls.at(-1), ['api.start', { port: 9001, context: 65536, model: 'qwen4-35b-a3b' }]);
+  assert.deepEqual(io.calls.at(-1), ['api.start', { port: 9001, context: 65536, model: 'qwen4-35b-a3b', variant: 'q4_k_m' }]);
   io = await run('launch');
-  assert.deepEqual(io.calls.at(-1), ['api.start', { context: 32768, model: 'qwen4-35b-a3b' }]);
+  assert.deepEqual(io.calls.at(-1), ['api.start', { context: 32768, model: 'qwen4-35b-a3b', variant: 'q4_k_m' }]);
+  assert.match(io.out, /no terminal to ask on[\s\S]*--variant/);
   io = await run('launch --port 9001 --context 64k');
   assert.match(io.out, /http:\/\/127\.0\.0\.1:9001\/v1[\s\S]*qwen4-35b-a3b[\s\S]*lmx connect opencode/);
   io = await run('launch --model lfm');
@@ -236,7 +240,7 @@ test('guided launch starts what was picked', async () => {
   const io = await run('launch', { answers: ['1', 'x', '64k', ''], deps: { tty: true } });
   assert.equal(io.code, 0, io.err);
   assert.match(io.out, /context size must be/);
-  assert.deepEqual(io.calls.slice(-2), [['models.use', { model: 'qwen4-35b-a3b', variant: 'q4_k_m' }], ['api.start', { context: 65536, port: 8787, model: 'qwen4-35b-a3b' }]]);
+  assert.deepEqual(io.calls.slice(-2), [['models.use', { model: 'qwen4-35b-a3b', variant: 'q4_k_m' }], ['api.start', { context: 65536, port: 8787, model: 'qwen4-35b-a3b', variant: 'q4_k_m' }]]);
 });
 
 test('a start that fails is reported', async () => {
@@ -250,7 +254,7 @@ const opencode = (over = {}) => {
   const mod = {
     opencodeDir: () => '/cfg/opencode',
     apiModels: async () => ['lfm2.5-8b-a1b'],
-    addToOpencode: (url, models, dir) => (written.push([url, models, dir]), { ok: true, changed: true, files: [], backups: [], message: 'Added.' }),
+    addToOpencode: (url, models, dir, context) => (written.push([url, models, dir, context]), { ok: true, changed: true, files: [], backups: [], message: 'Added.' }),
     ...over,
   };
   return { written, deps: { opencode: () => mod } };
@@ -270,7 +274,12 @@ test('connect without a terminal only prints, --write writes', async () => {
   assert.equal(o.written.length, 0);
   io = await run('connect opencode --write', { deps: o.deps });
   assert.equal(io.code, 0, io.err);
-  assert.deepEqual(o.written, [['http://127.0.0.1:8787/v1', ['lfm2.5-8b-a1b'], '/cfg/opencode']]);
+  assert.deepEqual(o.written, [['http://127.0.0.1:8787/v1', ['lfm2.5-8b-a1b'], '/cfg/opencode', undefined]]);
+  o = opencode();
+  const on = { ...STATUS(), api: { ...API, state: 'on', context: 65536 } };
+  io = await run('connect opencode', { answers: ['y'], ops: { status: () => on }, deps: { ...o.deps, tty: true } });
+  assert.match(io.out, /65536 tokens[\s\S]*Write this/);
+  assert.equal(o.written[0][3], 65536);
   o = opencode();
   io = await run('connect opencode', { answers: [''], deps: { ...o.deps, tty: true } });
   assert.equal(o.written.length, 0);
@@ -336,4 +345,56 @@ test('Ctrl+C while the API starts exits 130', async () => {
   let io;
   io = fake({ ops: { 'api.start': () => (io.interrupt(), { ...API, state: 'on' }) } });
   assert.equal(await main(['launch', '--yes'], io.deps), 130);
+});
+
+test('launch sends the version and prints the one that runs', async () => {
+  let io = await run('launch --model qwen4-35b-a3b --variant Q8_0 --yes');
+  assert.equal(io.code, 0, io.err);
+  assert.equal(io.calls.at(-1)[1].variant, 'q8_0');
+  assert.match(io.out, /Version {2}q8_0/);
+  io = await run('launch', { ops: { 'api.start': () => ({ ...API, state: 'on', model: 'qwen4-35b-a3b', variant: 'other' }) } });
+  assert.match(io.out, /Version {2}other/);
+  assert.equal((await run('launch --variant q8_0')).code, 2);
+});
+
+test('Ctrl+C messages say what the state read back is', async () => {
+  for (const [state, want] of [['on', /is running at .*launch --stop/], ['off', /was not started/]]) {
+    let io, stopped = false;
+    io = fake({ ops: { status: () => ({ ...STATUS(), api: { ...API, state: stopped ? state : 'off' } }), 'api.start': () => (io.interrupt(), (stopped = true), { ...API, state: 'on' }) } });
+    assert.equal(await main(['launch', '--yes'], io.deps), 130);
+    assert.match(io.err, want);
+  }
+  for (const [status, want] of [['paused', /^Paused\. Continue/], ['missing', /before anything was saved/], ['done', /already finished/], ['downloading', /still running/]]) {
+    let io, pressed = false;
+    io = fake({ watch: async () => (pressed ? state(status) : ((pressed = true), io.interrupt(), state('downloading'))) });
+    assert.equal(await main(['models', 'download', 'qwen4-35b-a3b', 'q8_0'], io.deps), 130);
+    assert.match(io.err, want, status);
+  }
+});
+
+test('plan: idle 0 is never, and nothing downloaded still shows a plan', async () => {
+  assert.match((await run('launch --plan --idle 0')).out, /never unload/);
+  const none = { 'models.list': () => ROWS().filter((r) => r.kind === 'chat').map((r) => ({ ...r, status: 'missing', done: 0, active: false })) };
+  for (const line of ['launch --plan', 'launch --plan --model qwen4-35b-a3b']) {
+    const io = await run(line, { ops: none });
+    assert.equal(io.code, 0, io.err);
+    assert.match(io.out, /q4_k_m[\s\S]*Download {2}2\.0 GB[\s\S]*not downloaded/);
+    assert.ok(!ran(io).some((op) => /start|use/.test(op)));
+  }
+});
+
+test('read-only settings are marked and the op refuses them', async () => {
+  const locked = [{ key: 'agentWorkspace', type: 'path', value: '/w', default: '/w', help: 'folder', readOnly: true }];
+  const ops = { 'settings.list': () => locked, 'settings.set': () => { throw new Error('agentWorkspace can only be changed in the app.'); } };
+  assert.match((await run('settings', { ops })).out, /read-only/);
+  const io = await run('settings set agentWorkspace /x', { ops });
+  assert.equal(io.code, 1);
+  assert.equal(io.err, 'lmx: agentWorkspace can only be changed in the app.\n');
+});
+
+test('a running API is only sent what was asked for', async () => {
+  const on = { ...STATUS(), api: { ...API, state: 'on', owner: 'lmx' } };
+  const io = await run('launch --port 8787', { ops: { status: () => on } });
+  assert.equal(io.code, 0, io.err);
+  assert.deepEqual(io.calls.at(-1), ['api.start', { port: 8787 }]);
 });

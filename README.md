@@ -486,7 +486,7 @@ mkdir -p ~/.local/bin && ln -s /Applications/LocalMaxxer.app/Contents/Resources/
 | Command | What it does |
 |---|---|
 | `lmx launch` | Asks for a model, context size and port, downloads the model if needed and starts the [local API](#local-openai-compatible-api) |
-| `lmx launch --model M --context 64k --port 9000` | The same without questions. `--idle MIN`, `--yes` (also download), `--no-tui` and `--plan` (only show what would happen) work too |
+| `lmx launch --model M --variant V --context 64k --port 9000` | The same without questions. `--idle MIN`, `--yes` (also download), `--no-tui` and `--plan` (only show what would happen) work too |
 | `lmx launch --status`, `lmx launch --stop` | Show or stop the local API |
 | `lmx connect` | List the programs it can set up |
 | `lmx connect opencode` | Add LocalMaxxer to opencode. It shows what it will use and asks before it writes. `--write` writes without asking, `--check` sends the running API one test request |
@@ -506,13 +506,21 @@ mkdir -p ~/.local/bin && ln -s /Applications/LocalMaxxer.app/Contents/Resources/
 ```sh
 lmx models download qwen4-35b-a3b q4_k_m
 lmx settings set localApiPort 9000
-lmx launch --model qwen4-35b-a3b --context 64k
+lmx launch --model qwen4-35b-a3b --variant q4_k_m --context 64k
 lmx connect opencode
 lmx launch --status
 lmx launch --stop
 ```
 
-The port of the local API is the setting `localApiPort` (default `8787`), and `lmx launch --port N` overrides it for one start. A started API keeps running after `lmx` ends. `launch` uses your `context` and `idleMins` settings unless you pass `--context` or `--idle`.
+The port of the local API is the setting `localApiPort` (default `8787`), and `lmx launch --port N` overrides it for one start. `launch` uses your `context` and `idleMins` settings unless you pass `--context` or `--idle`.
+
+Where the API runs depends on the app. If the app is running, `launch` starts the API inside the app, turns **Allow local API** on, and the API ends when you quit the app. If the app is not running, `lmx` starts the API on its own. It keeps running after `lmx` ends, also when you open and quit the app, until `lmx launch --stop`.
+
+When `launch` asks its questions, the model you pick also becomes the chat model of the app.
+
+The folder the agent works in (`agentWorkspace`) can be read with `lmx`, but only changed in the app.
+
+An in-app update on a Mac, or of a Windows install from the zip, does not add `lmx` to your PATH. On a Mac, run the line above. On Windows, run the [terminal install](#terminal-install) again.
 
 Without a terminal, for example in a script, `lmx` never asks: `launch` takes the options and your settings, and `models remove` needs `--yes`.
 
@@ -526,7 +534,7 @@ Other programs on your computer can use your LocalMaxxer models through an OpenA
 
 ### Turn It On
 
-Open **Settings > Model & memory** and switch on **Allow local API**. It is off by default. Once on, it starts with the app and stops when you quit or switch it off. It uses the same models folder and **Maximum speed** setting as the chat.
+Open **Settings > Model & memory** and switch on **Allow local API**. It is off by default. Once on, it starts with the app and stops when you quit or switch it off. It uses the same models folder and **Maximum speed** setting as the chat. A server that [`lmx`](#terminal-lmx) started while the app was closed keeps running when you quit the app; stop it with `lmx launch --stop`.
 
 If another program already uses the port, the app picks a free one, keeps it for later starts and shows it in the settings row. After a port change, click **Add to opencode** again if you use it. The port is stored as `localApiPort` in `settings.json` in the [settings folder](#where-does-localmaxxer-store-models-and-chats); to choose your own, run `lmx settings set localApiPort 9000` (see [Terminal](#terminal-lmx)). Use the address shown in the settings row in place of the `8787` in the examples below. If you set `LMX_API_PORT`, the app uses only that port and shows an error when it is taken.
 
@@ -545,6 +553,7 @@ On Mac the engine is at `/Applications/LocalMaxxer.app/Contents/Resources/engine
 |---|---|---|---|
 | `--port` | `LMX_API_PORT` | `8787` | Port to listen on. The app's switch honors the variable too. |
 | `--model <id>` | `LMX_API_MODEL` | none | Model for requests that don't name one. It must be downloaded, or the API does not start. |
+| `--variant <id>` | `LMX_API_VARIANT` | best one installed | Version of that model, such as `q4_k_m`. Needs `--model`. |
 | `--context N` | | `32768` | Context length in tokens, from 2048 to 1048576 |
 | `--idle-mins N` | `LMX_API_IDLE_MINS` | `15` | Unload the model after this many minutes without requests. `0` keeps it loaded. |
 
