@@ -431,7 +431,7 @@ fn types_of<'a>(schema: &'a Json, out: &mut Vec<&'a str>) {
         Some(Json::Arr(a)) => out.extend(a.iter().filter_map(Json::as_str)),
         _ => {}
     }
-    for key in ["anyOf", "oneOf"] {
+    for key in ["anyOf", "oneOf", "allOf"] {
         schema.get(key).and_then(Json::as_arr).unwrap_or(&[]).iter().for_each(|s| types_of(s, out));
     }
 }
@@ -463,10 +463,26 @@ fn strict_numbers(json: &str) -> bool {
     })
 }
 
+/// The parser also takes `\u+041`.
+fn strict_escapes(json: &str) -> bool {
+    let b = json.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' {
+            if b.get(i + 1) == Some(&b'u') && !b.get(i + 2..i + 6).map(|h| h.iter().all(u8::is_ascii_hexdigit)).unwrap_or(false) {
+                return false;
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// `raw` as JSON text, kept as written where it can be: an f64 would round long integers.
 fn json_text(raw: &str) -> Option<(Json, String)> {
     let raw = raw.trim();
-    let v = crate::json::parse(raw).ok()?;
+    let v = crate::json::parse(raw).ok().filter(|_| strict_escapes(raw))?;
     let text = if strict_numbers(raw) { raw.to_string() } else { spaced(&v) };
     Some((v, text))
 }
@@ -606,7 +622,7 @@ impl Reply {
                 if !self.calls.is_empty() {
                     finish = "tool_calls";
                 } else if ev.bool_of("cut").unwrap_or(false) && finish != "length" {
-                    return Err(fail(500, "the answer broke off in the middle of a tool call"));
+                    return Err(fail(500, "the model's tool call was incomplete or unreadable"));
                 }
                 self.finish = Some(finish);
                 self.usage = usage_of(ev);
@@ -727,6 +743,25 @@ impl Drop for Cancel {
     }
 }
 
+/// What the engine gets, and the reply that reads its events.
+fn begin(id: &str, model: &str, max_tokens: usize, deep: bool, (temp, top_p): (Option<f64>, Option<f64>), tools: Option<Tools>) -> (runtime::GenParams, Reply) {
+    let mut params = runtime::GenParams::for_effort(tokenizer::Effort::Off, max_tokens);
+    if let Some(t) = temp {
+        params.temp = t.clamp(0.0, 2.0) as f32;
+    }
+    if let Some(p) = top_p {
+        params.top_p = p.clamp(0.0, 1.0) as f32;
+    }
+    params.no_tools = true;
+    // DeepSeek may rewrite any part of its answer until the end.
+    let mut reply = Reply::new(id, model, max_tokens, if deep { usize::MAX } else { HOLD });
+    if let Some(t) = tools {
+        params.client_tools = Some(t.lines);
+        reply.schemas = t.schemas;
+    }
+    (params, reply)
+}
+
 fn chat(stream: &mut TcpStream, body: &[u8], api: &Arc<Api>) -> Result<(), Fail> {
     let text = std::str::from_utf8(body).map_err(|_| fail(400, "the body is not UTF-8"))?;
     let ask = ask_of(&crate::json::parse(text).map_err(|e| fail(400, format!("bad json: {e}")))?)?;
@@ -751,20 +786,7 @@ fn chat(stream: &mut TcpStream, body: &[u8], api: &Arc<Api>) -> Result<(), Fail>
     };
     let running = Running { id: id.clone(), slot };
     let max_tokens = ask.max_tokens.min(api.context);
-    let mut params = runtime::GenParams::for_effort(tokenizer::Effort::Off, max_tokens);
-    if let Some(t) = ask.temp {
-        params.temp = t.clamp(0.0, 2.0) as f32;
-    }
-    if let Some(p) = ask.top_p {
-        params.top_p = p.clamp(0.0, 1.0) as f32;
-    }
-    params.no_tools = true;
-    // DeepSeek may rewrite any part of its answer until the end.
-    let mut reply = Reply::new(&id, &model, max_tokens, if engine.deep.is_some() { usize::MAX } else { HOLD });
-    if let Some(t) = ask.tools {
-        params.client_tools = Some(t.lines);
-        reply.schemas = t.schemas;
-    }
+    let (params, reply) = begin(&id, &model, max_tokens, engine.deep.is_some(), (ask.temp, ask.top_p), ask.tools);
     crate::ipc::FAILED.store(false, Ordering::Relaxed);
     let rx = crate::ipc::subscribe(&id);
     let (messages, flag) = (ask.messages, Arc::clone(&cancel.0));
@@ -1445,5 +1467,35 @@ mod tool_tests {
         assert_eq!(args(1), [("path", r#"{"x":1}"#), ("more", "[1,2]")]);
         let nested = messages_of(&parse(r#"{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"a","arguments":"{\"o\":{\"k\":[1,true]}}"}}]}]}"#)).unwrap();
         assert_eq!(nested[0].tool_calls[0].args[0].1, r#"{"k": [1, true]}"#);
+    }
+
+    #[test]
+    fn invalid_escapes_and_all_of() {
+        let object = parse(r#"{"type":"object"}"#);
+        assert_eq!(arg_json(r#"{"a":"\u+041"}"#, Some(&object)), r#""{\"a\":\"\\u+041\"}""#);
+        assert_eq!(arg_json(r#"{"a":"\\u+041\u0041"}"#, Some(&object)), r#"{"a":"\\u+041\u0041"}"#);
+        assert_eq!(arg_json("5", Some(&parse(r#"{"allOf":[{"type":"string"},{"minLength":1}]}"#))), r#""5""#);
+    }
+
+    #[test]
+    fn a_request_reaches_the_engine_and_its_calls_the_client() {
+        use crate::runtime::client_tests::done_of;
+        use tokenizer::ChatStyle::*;
+        let ask = ask(&format!(r#","temperature":0.5,"top_p":0.25,{TOOLS}"#)).unwrap();
+        let tools = ask.tools.as_ref().unwrap().lines.to_string();
+        let (params, _) = begin("id", "m", 100, false, (None, None), None);
+        assert!(params.no_tools && params.client_tools.is_none());
+        for (family, good, bad) in [
+            ((Qwen4, false), "<tool_call>\n<function=read>\n<parameter=path>\n5\n</parameter>\n<parameter=limit>\n5\n</parameter>\n</function>\n</tool_call>", "<tool_call>\n{\"name\": \"read\"}\n</tool_call>"),
+            ((QwenPlain, true), "<|tool_call_start|>[read('5', 5)]<|tool_call_end|>", "<|tool_call_start|>[read('it's')]<|tool_call_end|>"),
+            ((DeepSeek, false), "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"read\">\n<｜DSML｜ parameter name=\"path\" string=\"true\">5</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"limit\" string=\"false\">5</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>", "<｜DSML｜ calls>\n</｜DSML｜ calls>"),
+        ] {
+            let begun = || begin("id", "m", 100, family.0 == DeepSeek, (ask.temp, ask.top_p), super::tool_tests::ask(&format!(",{TOOLS}")).unwrap().tools);
+            let (params, mut r) = begun();
+            assert_eq!((params.temp, params.top_p, params.client_tools.as_deref()), (0.5, 0.25, Some(&tools[..])));
+            r.take(&done_of(family, &tools, &format!("Hi {good}"))).unwrap();
+            assert_eq!((r.finish, r.calls.len(), arguments(&r.calls[0])), (Some("tool_calls"), 1, r#"{"path": "5", "limit": 5}"#));
+            assert_eq!(begun().1.take(&done_of(family, &tools, bad)).unwrap_err().status, 500);
+        }
     }
 }
