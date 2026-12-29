@@ -63,7 +63,7 @@ jobs:
           [ "${sum%% *}" = "${{ matrix.sha256 }}" ] || { echo "::error::glslang download failed its checksum"; exit 1; }
           mkdir -p "$RUNNER_TEMP/glslang"
           case "$file" in
-            *.zip) unzip -q "$file" -d "$RUNNER_TEMP/glslang" ;;
+            *.zip) 7z x -y -o"$RUNNER_TEMP/glslang" "$file" >/dev/null ;;
             *) tar -xzf "$file" -C "$RUNNER_TEMP/glslang" ;;
           esac
           dir="$RUNNER_TEMP/glslang"
