@@ -14,6 +14,8 @@ mod hw;
 mod image;
 mod ipc;
 mod iq1grid;
+#[cfg(test)]
+mod iq1_tests;
 mod iqgrid;
 mod json;
 mod kernels;
